@@ -1,0 +1,872 @@
+/*
+ * Hausmanager – Frontend.
+ * Bewusst ES5 ohne Framework, damit es auch auf alten iPads (iOS 9+) läuft:
+ * kein let/const, keine Pfeilfunktionen, kein fetch, keine Template-Strings.
+ */
+(function () {
+  'use strict';
+
+  var VERSION = '0.1.0';
+  var REFRESH_MS = 5 * 60 * 1000;
+  var LS_CONFIG = 'hm.config';
+  var LS_SNAPSHOT = 'hm.snapshot';
+  var DEV_KEY = 'entwicklung-schluessel-0123456789abcdef';
+
+  var DAY_NAMES = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
+  var DAY_SHORT = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+  var MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+  var AVATAR_COLORS = ['#EE9B5E', '#F4C84A', '#B9C3CC', '#8FD3B6', '#E58BA0', '#9DB4F0'];
+
+  // ---------------------------------------------------------------- Hilfen (rein, testbar)
+
+  function pad(n) { return n < 10 ? '0' + n : '' + n; }
+  function dayKey(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+  function parseKey(k) { var p = k.split('-'); return new Date(+p[0], +p[1] - 1, +p[2]); }
+  function addDaysKey(k, n) { var d = parseKey(k); d.setDate(d.getDate() + n); return dayKey(d); }
+  /** Tage von a bis b (b - a), robust gegen Zeitumstellung. */
+  function diffDays(a, b) { return Math.round((parseKey(b).getTime() - parseKey(a).getTime()) / 864e5); }
+  function hhmm(ms) { var d = new Date(ms); return pad(d.getHours()) + ':' + pad(d.getMinutes()); }
+
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function longDate(d) { return DAY_NAMES[d.getDay()] + ', ' + d.getDate() + '. ' + MONTHS[d.getMonth()]; }
+  function shortDate(key) { var d = parseKey(key); return d.getDate() + '. ' + MONTHS[d.getMonth()].slice(0, 3); }
+
+  /** "Heute", "Morgen", "Freitag", "Mo, 14.12." */
+  function relDay(key, today) {
+    var n = diffDays(today, key);
+    if (n === 0) return 'Heute';
+    if (n === 1) return 'Morgen';
+    if (n === -1) return 'Gestern';
+    var d = parseKey(key);
+    if (n > 1 && n < 7) return DAY_NAMES[d.getDay()];
+    return DAY_SHORT[d.getDay()] + ', ' + d.getDate() + '.' + (d.getMonth() + 1) + '.';
+  }
+
+  function nextWeekday(today, weekday) {
+    var d = parseKey(today);
+    var add = (weekday - d.getDay() + 7) % 7;
+    return addDaysKey(today, add === 0 ? 7 : add);
+  }
+
+  /** Termine eines Tages; mehrtägige erscheinen an jedem Tag. Ganztägige zuerst. */
+  function eventsOn(events, key) {
+    var out = [];
+    for (var i = 0; i < events.length; i++) {
+      var e = events[i];
+      if (e.startDate <= key && e.endDate >= key) out.push(e);
+    }
+    out.sort(function (a, b) {
+      var aa = isAllDayOn(a, key), bb = isAllDayOn(b, key);
+      if (aa !== bb) return aa ? -1 : 1;
+      return (a.start || 0) - (b.start || 0);
+    });
+    return out;
+  }
+
+  function isAllDayOn(e, key) {
+    return e.allDay || (e.startDate < key && e.endDate > key);
+  }
+
+  function eventTimeLabel(e, key) {
+    if (isAllDayOn(e, key)) return 'ganztags';
+    if (e.startDate < key) return 'bis ' + hhmm(e.end);
+    return hhmm(e.start);
+  }
+
+  /** Nächster Termin mit Uhrzeit, der noch nicht vorbei ist (auch laufende). */
+  function nextTimedEvent(events, nowMs) {
+    var best = null;
+    for (var i = 0; i < events.length; i++) {
+      var e = events[i];
+      if (e.allDay || e.kind === 'holiday' || e.end <= nowMs) continue;
+      if (!best || e.start < best.start) best = e;
+    }
+    return best;
+  }
+
+  function todoBucket(t, today) {
+    if (t.done) return 'done';
+    if (!t.due) return 'nodate';
+    var n = diffDays(today, t.due);
+    if (n < 0) return 'overdue';
+    if (n === 0) return 'today';
+    return 'later';
+  }
+
+  /** Gruppiert und sortiert To-dos; who = Personenfilter ('' = alle). */
+  function groupTodos(todos, today, who) {
+    var g = { overdue: [], today: [], later: [], nodate: [], done: [] };
+    for (var i = 0; i < todos.length; i++) {
+      var t = todos[i];
+      if (who && t.who && t.who !== who) continue;
+      g[todoBucket(t, today)].push(t);
+    }
+    var byDue = function (a, b) { return a.due < b.due ? -1 : a.due > b.due ? 1 : a.created - b.created; };
+    g.overdue.sort(byDue);
+    g.today.sort(byDue);
+    g.later.sort(byDue);
+    g.nodate.sort(function (a, b) { return a.created - b.created; });
+    g.done.sort(function (a, b) { return b.doneAt - a.doneAt; });
+    return g;
+  }
+
+  /** WMO-Wettercode -> Symbol und Text. */
+  function weatherInfo(code, night) {
+    if (code === 0) return { icon: night ? 'moon' : 'sun', text: 'Klar' };
+    if (code === 1 || code === 2) return { icon: night ? 'moon' : 'partly', text: code === 1 ? 'Überwiegend klar' : 'Leicht bewölkt' };
+    if (code === 3) return { icon: 'cloud', text: 'Bedeckt' };
+    if (code === 45 || code === 48) return { icon: 'fog', text: 'Nebel' };
+    if (code >= 51 && code <= 57) return { icon: 'rain', text: 'Nieselregen' };
+    if ((code >= 61 && code <= 67) || (code >= 80 && code <= 82)) return { icon: 'rain', text: 'Regen' };
+    if ((code >= 71 && code <= 77) || code === 85 || code === 86) return { icon: 'snow', text: 'Schnee' };
+    if (code >= 95) return { icon: 'storm', text: 'Gewitter' };
+    return { icon: 'cloud', text: '' };
+  }
+
+  function isNight(w, date) {
+    if (!w || !w.sunrise || !w.sunset) return false;
+    var hm = pad(date.getHours()) + ':' + pad(date.getMinutes());
+    return hm < w.sunrise || hm >= w.sunset;
+  }
+
+  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+
+  // ---------------------------------------------------------------- Symbole
+
+  var ICON_PATHS = {
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M2.5 12h2M19.5 12h2M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/>',
+    moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>',
+    partly: '<path d="M8 2.5V4M2.5 8H4M4.1 4.1l1 1M11.9 4.1l-1 1"/><path d="M5.2 10.6a3.2 3.2 0 0 1 5.9-2.4"/><path d="M9 20h8.5a3.5 3.5 0 0 0 .4-7 5 5 0 0 0-9.6 1.2A3 3 0 0 0 9 20z"/>',
+    cloud: '<path d="M7 18.5h10a4 4 0 0 0 .5-7.97A6 6 0 0 0 6.1 11.5 3.5 3.5 0 0 0 7 18.5z"/>',
+    rain: '<path d="M7 14h10a4 4 0 0 0 .5-7.97A6 6 0 0 0 6.1 7 3.5 3.5 0 0 0 7 14z"/><path d="M8.5 17l-1 3M12.5 17l-1 3M16.5 17l-1 3"/>',
+    snow: '<path d="M7 14h10a4 4 0 0 0 .5-7.97A6 6 0 0 0 6.1 7 3.5 3.5 0 0 0 7 14z"/><path d="M8 18h.01M12 18h.01M16 18h.01M10 21h.01M14 21h.01"/>',
+    fog: '<path d="M4 9h16M3 13h18M5 17h14"/>',
+    storm: '<path d="M7 14h10a4 4 0 0 0 .5-7.97A6 6 0 0 0 6.1 7 3.5 3.5 0 0 0 7 14z"/><path d="M12.5 14l-2 4h3.5l-2 4"/>',
+    calendar: '<rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
+    list: '<path d="M9.5 6h10.5M9.5 12h10.5M9.5 18h10.5"/><path d="M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>',
+    gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+    home: '<path d="M3.5 11L12 4l8.5 7"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-5h4v5"/>',
+    check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    refresh: '<path d="M20 11a8 8 0 0 0-14.3-4.3L4 9"/><path d="M4 4v5h5"/><path d="M4 13a8 8 0 0 0 14.3 4.3L20 15"/><path d="M20 20v-5h-5"/>',
+    trash: '<path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13"/>',
+    pencil: '<path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/>',
+    download: '<path d="M12 3.5v11.5M7 10.5l5 5 5-5M4.5 20h15"/>',
+    pin: '<path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>',
+    clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+    star: '<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.8l-5.2 2.8 1-5.8-4.3-4.1 5.9-.9z"/>',
+    close: '<path d="M6 6l12 12M18 6L6 18"/>',
+    cloudOff: '<path d="M3 3l18 18"/><path d="M8.5 6.3A6 6 0 0 1 17.5 10.5 4 4 0 0 1 20 17M17 18.5H7a3.5 3.5 0 0 1-.9-6.9 6 6 0 0 1 .4-1.6"/>'
+  };
+
+  function icon(name, cls) {
+    return '<svg class="ic' + (cls ? ' ' + cls : '') + '" viewBox="0 0 24 24" aria-hidden="true">' + (ICON_PATHS[name] || '') + '</svg>';
+  }
+
+  // ---------------------------------------------------------------- Speicher
+
+  function lsGet(k) { try { return JSON.parse(window.localStorage.getItem(k)); } catch (e) { return null; } }
+  function lsSet(k, v) { try { window.localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* privater Modus */ } }
+
+  function getConfig() {
+    var c = lsGet(LS_CONFIG);
+    if (c && c.url && c.key) return c;
+    if (location.port === '8787') return { url: '/api', key: DEV_KEY }; // lokaler Mock-Server
+    return null;
+  }
+
+  // ---------------------------------------------------------------- API
+
+  var ERRORS = {
+    network: 'Keine Verbindung',
+    timeout: 'Zeitüberschreitung',
+    unauthorized: 'Schlüssel ist falsch',
+    bad_response: 'Unerwartete Antwort vom Server',
+    not_configured: 'Noch nicht eingerichtet',
+    not_set_up: 'Im Sheet zuerst setup() ausführen',
+    title_missing: 'Bitte einen Titel eingeben',
+    not_found: 'Eintrag nicht mehr vorhanden',
+    busy: 'Gerade beschäftigt, bitte gleich nochmal',
+    server_error: 'Fehler im Server-Skript'
+  };
+  function errorText(code) { return ERRORS[code] || ('Fehler: ' + code); }
+
+  function api(action, payload, cb, cfgOverride) {
+    var cfg = cfgOverride || getConfig();
+    if (!cfg) { cb('not_configured'); return; }
+    var body = { key: cfg.key, action: action };
+    for (var k in payload) if (payload.hasOwnProperty(k)) body[k] = payload[k];
+
+    var finished = false;
+    var xhr = new XMLHttpRequest();
+    var timer = setTimeout(function () { if (!finished) { xhr.abort(); done('timeout'); } }, 30000);
+    function done(err, data) {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      cb(err, data);
+    }
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4 || finished) return;
+      if (xhr.status === 0) { done('network'); return; }
+      var res;
+      try { res = JSON.parse(xhr.responseText); } catch (e) { done('bad_response'); return; }
+      if (!res || !res.ok) { done((res && res.error) || 'bad_response'); return; }
+      done(null, res.data);
+    };
+    xhr.open('POST', cfg.url, true);
+    xhr.setRequestHeader('Content-Type', 'text/plain;charset=utf-8');
+    xhr.send(JSON.stringify(body));
+  }
+
+  // ---------------------------------------------------------------- Zustand
+
+  var state = {
+    snap: lsGet(LS_SNAPSHOT),
+    view: 'home',
+    who: '',
+    modal: null,
+    loading: false,
+    error: null,
+    form: { title: '', who: '', due: '' },
+    pendingRender: false
+  };
+  var bootDay = dayKey(new Date());
+
+  function todayKey() { return dayKey(new Date()); }
+  function members() { return (state.snap && state.snap.members) || []; }
+  function memberColor(name) {
+    var m = members();
+    for (var i = 0; i < m.length; i++) if (m[i] === name) return AVATAR_COLORS[i % AVATAR_COLORS.length];
+    return '#C9B8A8';
+  }
+
+  // ---------------------------------------------------------------- Bausteine
+
+  function avatar(name, extra) {
+    return '<span class="avatar ' + (extra || '') + '" style="background:' + memberColor(name) + '">' +
+      esc(name.charAt(0).toUpperCase()) + '</span>';
+  }
+
+  function headerHtml(now) {
+    var snap = state.snap || { events: [], todos: [] };
+    var today = dayKey(now);
+    var nEvents = countFamily(eventsOn(snap.events, today));
+    var g = groupTodos(snap.todos, today, '');
+    var nDue = g.overdue.length + g.today.length;
+    var w = snap.weather;
+
+    var h = '<header class="top">';
+    h += '<div class="top-left">';
+    h += '<div class="eyebrow light" id="hm-date">' + esc(longDate(now).toUpperCase()) + '</div>';
+    h += '<div class="clock-row"><div class="clock" id="hm-clock">' + pad(now.getHours()) + ':' + pad(now.getMinutes()) + '</div>';
+    h += '<button class="round-btn glass" data-act="view" data-view="calendar" aria-label="Kalender">' + icon('calendar') +
+      (nEvents ? '<span class="badge yellow">' + nEvents + '</span>' : '') + '</button>';
+    h += '<button class="round-btn glass" data-act="view" data-view="todos" aria-label="To-dos">' + icon('list') +
+      (nDue ? '<span class="badge red">' + nDue + '</span>' : '') + '</button>';
+    h += '</div></div>';
+
+    h += '<div class="top-right">';
+    if (w) {
+      var wi = weatherInfo(w.code, isNight(w, now));
+      h += '<div class="pill glass weather-pill">' + icon(wi.icon) + '<b>' + w.t + '°</b><span>' + esc(wi.text) + '</span></div>';
+    }
+    var m = members();
+    if (m.length) {
+      h += '<div class="avatars">';
+      for (var i = 0; i < m.length; i++) {
+        h += '<span data-act="who" data-who="' + esc(m[i]) + '" class="avatar-btn">' + avatar(m[i]) + '</span>';
+      }
+      h += '</div>';
+    }
+    h += '<button class="round-btn glass" data-act="modal" data-modal="settings" aria-label="Einstellungen">' + icon('gear') + '</button>';
+    h += '</div></header>';
+    return h;
+  }
+
+  function countFamily(list) {
+    var n = 0;
+    for (var i = 0; i < list.length; i++) if (list[i].kind !== 'holiday') n++;
+    return n;
+  }
+
+  function statusHtml(now) {
+    var snap = state.snap;
+    var today = dayKey(now);
+    var evToday = eventsOn(snap.events, today);
+    var nEvents = countFamily(evToday);
+    var g = groupTodos(snap.todos, today, '');
+    var nDue = g.overdue.length + g.today.length;
+
+    var headline;
+    if (!nEvents && !nDue) headline = 'Nichts Dringendes heute';
+    else if (!nDue) headline = plural(nEvents, 'Termin', 'Termine') + ' heute';
+    else if (!nEvents) headline = plural(nDue, 'To-do', 'To-dos') + ' fällig';
+    else headline = plural(nEvents, 'Termin', 'Termine') + ' · ' + plural(nDue, 'To-do', 'To-dos') + ' fällig';
+
+    var sub = '';
+    var holiday = null;
+    for (var i = 0; i < evToday.length; i++) if (evToday[i].kind === 'holiday') holiday = evToday[i];
+    var next = nextTimedEvent(snap.events, now.getTime());
+    if (next) {
+      var when = next.start <= now.getTime() ? 'läuft gerade' : (next.startDate === today ? 'um ' + hhmm(next.start) : relDay(next.startDate, today) + ', ' + hhmm(next.start));
+      sub = 'Als Nächstes: <b>' + esc(next.title) + '</b> ' + esc(when);
+    }
+    if (holiday) sub = esc(holiday.title) + (sub ? ' · ' + sub : '');
+
+    var h = '<section class="status">';
+    h += '<div class="status-text"><div class="eyebrow light">ÜBERBLICK</div>';
+    h += '<h1 class="headline">' + esc(headline) + '</h1>';
+    if (sub) h += '<div class="subline">' + sub + '</div>';
+    h += '</div>';
+    h += '<div class="status-actions">';
+    h += '<button class="pill glass" data-act="refresh">' + icon('refresh') + 'Aktualisieren</button>';
+    h += '<button class="pill solid" data-act="modal" data-modal="add">' + icon('plus') + 'To-do</button>';
+    h += '</div></section>';
+    return h;
+  }
+
+  function weatherCard(now) {
+    var w = state.snap.weather;
+    var h = '<div class="card glass-card weather-card">';
+    h += '<div class="card-head"><span class="icon-circle glass-circle">' + icon(w ? weatherInfo(w.code, isNight(w, now)).icon : 'sun') + '</span><span class="eyebrow light">WETTER</span></div>';
+    if (!w) {
+      h += '<div class="empty light">Ort im Sheet unter <b>wetter_ort</b> eintragen.</div></div>';
+      return h;
+    }
+    var wi = weatherInfo(w.code, isNight(w, now));
+    h += '<div class="weather-body"><div class="weather-now"><div class="big-temp">' + w.t + '°</div>';
+    h += '<div class="muted-light">' + esc(wi.text) + ' · H ' + w.high + '° · T ' + w.low + '°</div></div>';
+    h += '<div class="hours">';
+    for (var i = 0; i < w.hours.length; i++) {
+      var hr = w.hours[i];
+      var hn = parseInt(hr.h, 10);
+      var night = (pad(hn) + ':00') < w.sunrise || (pad(hn) + ':00') >= w.sunset;
+      h += '<div class="hour"><span>' + esc(hr.h) + '</span>' + icon(weatherInfo(hr.code, night).icon) + '<b>' + hr.t + '°</b></div>';
+    }
+    h += '</div></div></div>';
+    return h;
+  }
+
+  function todayCard(now) {
+    var today = dayKey(now);
+    var list = eventsOn(state.snap.events, today);
+    var h = '<div class="card cream today-card" data-act="view" data-view="calendar">';
+    h += '<div class="card-head"><span class="icon-circle green">' + icon('calendar') + '</span><span class="eyebrow">HEUTE</span></div>';
+    if (!list.length) {
+      h += '<div class="today-empty"><div class="big-title">Keine Termine</div><div class="muted">Ein freier Tag im Kalender.</div></div>';
+    } else {
+      h += '<ul class="agenda">';
+      var max = 4;
+      for (var i = 0; i < list.length && i < max; i++) {
+        var e = list[i];
+        var past = !e.allDay && e.end <= now.getTime();
+        h += '<li class="' + (past ? 'past' : '') + (e.kind === 'holiday' ? ' holiday' : '') + '"><span class="time">' + esc(eventTimeLabel(e, today)) + '</span><span class="title">' + esc(e.title) + '</span></li>';
+      }
+      h += '</ul>';
+      if (list.length > max) h += '<div class="muted more">+ ' + (list.length - max) + ' weitere</div>';
+    }
+    h += '</div>';
+    return h;
+  }
+
+  function dayCards(now) {
+    var today = dayKey(now);
+    var h = '<div class="day-row">';
+    for (var i = 1; i <= 4; i++) {
+      var key = addDaysKey(today, i);
+      var d = parseKey(key);
+      var list = eventsOn(state.snap.events, key);
+      var n = countFamily(list);
+      var first = '';
+      for (var j = 0; j < list.length; j++) if (list[j].kind !== 'holiday') { first = list[j]; break; }
+      var holiday = '';
+      for (var k = 0; k < list.length; k++) if (list[k].kind === 'holiday') holiday = list[k].title;
+      h += '<div class="card cream day-card" data-act="view" data-view="calendar">';
+      h += '<div class="day-card-top"><span class="icon-circle yellow small-text">' + DAY_SHORT[d.getDay()] + '</span>';
+      h += '<span class="count-circle' + (n ? '' : ' zero') + '">' + n + '</span></div>';
+      h += '<div class="day-card-bottom"><div class="day-name">' + (i === 1 ? 'Morgen' : DAY_NAMES[d.getDay()]) + '</div>';
+      h += '<div class="muted ellipsis">' + (first ? esc((first.allDay ? '' : hhmm(first.start) + ' ') + first.title) : (holiday ? esc(holiday) : shortDate(key) + ' · frei')) + '</div>';
+      h += '<div class="dots">';
+      for (var x = 0; x < Math.min(n, 5); x++) h += '<i class="on"></i>';
+      if (!n) h += '<i></i>';
+      h += '</div></div></div>';
+    }
+    h += '</div>';
+    return h;
+  }
+
+  function todoRow(t, today, opts) {
+    var b = todoBucket(t, today);
+    var h = '<li class="todo' + (t.done ? ' done' : '') + '">';
+    h += '<button class="check' + (t.done ? ' checked' : '') + '" data-act="toggle" data-id="' + esc(t.id) + '" aria-label="Erledigt">' + icon('check') + '</button>';
+    h += '<div class="todo-main"' + (opts.editable ? ' data-act="edit" data-id="' + esc(t.id) + '"' : '') + '>';
+    h += '<div class="todo-title">' + esc(t.title) + '</div>';
+    var meta = '';
+    if (t.due && !t.done) meta += '<span class="chip ' + b + '">' + esc(relDay(t.due, today)) + '</span>';
+    if (t.who) meta += '<span class="chip who"><i style="background:' + memberColor(t.who) + '"></i>' + esc(t.who) + '</span>';
+    if (meta) h += '<div class="todo-meta">' + meta + '</div>';
+    h += '</div>';
+    if (opts.deletable) h += '<button class="icon-btn" data-act="delete" data-id="' + esc(t.id) + '" aria-label="Löschen">' + icon('trash') + '</button>';
+    h += '</li>';
+    return h;
+  }
+
+  function todoCard(now) {
+    var today = dayKey(now);
+    var g = groupTodos(state.snap.todos, today, '');
+    var open = g.overdue.concat(g.today, g.later, g.nodate);
+    var due = g.overdue.length + g.today.length;
+    var h = '<div class="card cream todo-card">';
+    h += '<div class="card-head"><span class="icon-circle green">' + icon('check') + '</span><span class="eyebrow">TO-DOS</span>';
+    h += '<button class="mini-link" data-act="view" data-view="todos">Alle</button></div>';
+    h += '<div class="todo-summary"><span class="big-num">' + open.length + '</span><span class="muted">offen' + (due ? ' · <b class="warn">' + due + ' fällig</b>' : '') + '</span></div>';
+    if (!open.length) {
+      h += '<div class="empty">Alles erledigt.</div>';
+    } else {
+      h += '<ul class="todo-list compact">';
+      var max = window.innerHeight < 900 ? 5 : 7;
+      for (var i = 0; i < open.length && i < max; i++) h += todoRow(open[i], today, {});
+      h += '</ul>';
+      if (open.length > max) h += '<button class="mini-link block" data-act="view" data-view="todos">+ ' + (open.length - max) + ' weitere anzeigen</button>';
+    }
+    h += '</div>';
+    return h;
+  }
+
+  function homeView(now) {
+    var h = statusHtml(now);
+    h += '<div class="grid">';
+    h += '<div class="col-main"><div class="row-top">' + weatherCard(now) + todayCard(now) + '</div>' + dayCards(now) + '</div>';
+    h += '<div class="col-side">' + todoCard(now) + '</div>';
+    h += '</div>';
+    return h;
+  }
+
+  function calendarView(now) {
+    var today = dayKey(now);
+    var h = '<section class="page-head"><div><div class="eyebrow light">KALENDER</div><h1 class="headline">Die nächsten 14 Tage</h1></div></section>';
+    h += '<div class="cal-grid">';
+    for (var i = 0; i < 14; i++) {
+      var key = addDaysKey(today, i);
+      var d = parseKey(key);
+      var list = eventsOn(state.snap.events, key);
+      var weekend = d.getDay() === 0 || d.getDay() === 6;
+      h += '<div class="cal-cell"><div class="card cream cal-day' + (i === 0 ? ' is-today' : '') + '">';
+      h += '<div class="cal-day-head"><span class="cal-date' + (weekend ? ' weekend' : '') + '">' + d.getDate() + '</span>';
+      h += '<span><b>' + esc(relDay(key, today)) + '</b><br><span class="muted">' + DAY_NAMES[d.getDay()] + ', ' + d.getDate() + '. ' + MONTHS[d.getMonth()] + '</span></span></div>';
+      if (!list.length) h += '<div class="muted free">frei</div>';
+      else {
+        h += '<ul class="agenda">';
+        for (var j = 0; j < list.length; j++) {
+          var e = list[j];
+          h += '<li class="' + (e.kind === 'holiday' ? 'holiday' : '') + '"><span class="time">' + esc(eventTimeLabel(e, key)) + '</span><span class="title">' + esc(e.title);
+          if (e.location) h += '<small>' + icon('pin') + esc(e.location) + '</small>';
+          if (e.note) h += '<small>' + esc(e.note) + '</small>';
+          h += '</span></li>';
+        }
+        h += '</ul>';
+      }
+      h += '</div></div>';
+    }
+    h += '</div>';
+    return h;
+  }
+
+  function addFormHtml(today, inModal) {
+    var f = state.form;
+    var m = members();
+    var h = '<form class="add-form" data-form="add" autocomplete="off">';
+    h += '<input class="text-input" data-field="title" maxlength="300" placeholder="Was ist zu tun?" value="' + esc(f.title) + '"' + (inModal ? ' autofocus' : '') + '>';
+    h += '<div class="form-label">Für wen</div><div class="pill-row">';
+    h += '<button type="button" class="pill small' + (f.who === '' ? ' active' : '') + '" data-act="form-who" data-val="">Alle</button>';
+    for (var i = 0; i < m.length; i++) {
+      h += '<button type="button" class="pill small' + (f.who === m[i] ? ' active' : '') + '" data-act="form-who" data-val="' + esc(m[i]) + '">' + esc(m[i]) + '</button>';
+    }
+    h += '</div><div class="form-label">Wann</div><div class="pill-row">';
+    var opts = [['', 'Ohne Datum'], [today, 'Heute'], [addDaysKey(today, 1), 'Morgen'], [nextWeekday(today, 6), 'Samstag'], [nextWeekday(today, 1), 'Nächster Montag']];
+    var matched = false;
+    for (var j = 0; j < opts.length; j++) {
+      var on = f.due === opts[j][0];
+      if (on) matched = true;
+      h += '<button type="button" class="pill small' + (on ? ' active' : '') + '" data-act="form-due" data-val="' + opts[j][0] + '">' + opts[j][1] + '</button>';
+    }
+    h += '<input type="date" class="date-input' + (!matched ? ' active' : '') + '" data-field="due" value="' + esc(matched ? '' : f.due) + '" aria-label="Datum wählen">';
+    h += '</div><button type="submit" class="pill solid big">' + icon('plus') + 'Hinzufügen</button>';
+    h += '</form>';
+    return h;
+  }
+
+  function todosView(now) {
+    var today = dayKey(now);
+    var g = groupTodos(state.snap.todos, today, state.who);
+    var m = members();
+
+    var h = '<section class="page-head"><div><div class="eyebrow light">TO-DOS</div><h1 class="headline">' +
+      plural(g.overdue.length + g.today.length + g.later.length + g.nodate.length, 'offene Aufgabe', 'offene Aufgaben') + '</h1></div>';
+    h += '<div class="pill-row">';
+    h += '<button class="pill glass' + (!state.who ? ' active' : '') + '" data-act="who" data-who="">Alle</button>';
+    for (var i = 0; i < m.length; i++) {
+      h += '<button class="pill glass' + (state.who === m[i] ? ' active' : '') + '" data-act="who" data-who="' + esc(m[i]) + '">' + esc(m[i]) + '</button>';
+    }
+    h += '</div></section>';
+
+    h += '<div class="todo-layout"><div class="todo-form-col"><div class="card cream">';
+    h += '<div class="card-head"><span class="icon-circle yellow">' + icon('plus') + '</span><span class="eyebrow">NEUES TO-DO</span></div>';
+    h += addFormHtml(today, false);
+    h += '</div>';
+    h += '<button class="pill glass import-btn" data-act="modal" data-modal="import">' + icon('download') + 'Aus Google Notizen übernehmen</button>';
+    h += '</div><div class="todo-list-col">';
+
+    var groups = [['overdue', 'Überfällig'], ['today', 'Heute'], ['later', 'Demnächst'], ['nodate', 'Irgendwann'], ['done', 'Erledigt (7 Tage)']];
+    var any = false;
+    for (var k = 0; k < groups.length; k++) {
+      var list = g[groups[k][0]];
+      if (!list.length) continue;
+      any = true;
+      h += '<div class="card cream todo-group"><div class="group-title ' + groups[k][0] + '">' + groups[k][1] + ' <span>' + list.length + '</span></div><ul class="todo-list">';
+      for (var x = 0; x < list.length; x++) h += todoRow(list[x], today, { editable: true, deletable: true });
+      h += '</ul></div>';
+    }
+    if (!any) h += '<div class="card glass-card"><div class="empty light">Noch keine To-dos. Links eins anlegen oder aus Google Notizen übernehmen.</div></div>';
+    h += '</div></div>';
+    return h;
+  }
+
+  function navHtml() {
+    var items = [['home', 'home', 'Heute'], ['calendar', 'calendar', 'Kalender'], ['todos', 'list', 'To-dos']];
+    var h = '<nav class="bottom-nav">';
+    for (var i = 0; i < items.length; i++) {
+      h += '<button class="nav-item' + (state.view === items[i][0] ? ' active' : '') + '" data-act="view" data-view="' + items[i][0] + '">' + icon(items[i][1]) + '<span>' + items[i][2] + '</span></button>';
+    }
+    h += '</nav>';
+    h += '<button class="fab glass" data-act="modal" data-modal="add" aria-label="To-do hinzufügen">' + icon('pencil') + '</button>';
+    return h;
+  }
+
+  function footerStatus() {
+    var s = state.snap;
+    var h = '<div class="stand" data-act="refresh">';
+    if (state.loading) h += icon('refresh', 'spin') + 'Lädt …';
+    else if (state.error) h += icon('cloudOff') + esc(errorText(state.error)) + (s ? ' · Stand ' + hhmm(s.generated) : '');
+    else if (s) h += 'Stand ' + hhmm(s.generated);
+    if (s && s.warnings && s.warnings.length) h += ' · ' + esc(s.warnings.join(', ')) + ' nicht erreichbar';
+    h += '</div>';
+    return h;
+  }
+
+  function setupScreen() {
+    return '<div class="setup"><div class="card cream setup-card">' +
+      '<div class="card-head"><span class="icon-circle yellow">' + icon('home') + '</span><span class="eyebrow">HAUSMANAGER EINRICHTEN</span></div>' +
+      '<p class="muted">Web-App-URL und Geräte-Schlüssel aus dem Apps-Script-Protokoll eintragen. Die Angaben bleiben nur auf diesem Gerät.</p>' +
+      settingsFields() + '</div></div>';
+  }
+
+  function settingsFields() {
+    var c = lsGet(LS_CONFIG) || {};
+    return '<form data-form="settings" autocomplete="off">' +
+      '<div class="form-label">Web-App-URL</div><input class="text-input" name="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec" value="' + esc(c.url || '') + '">' +
+      '<div class="form-label">Geräte-Schlüssel</div><input class="text-input" name="key" type="password" autocapitalize="off" autocorrect="off" spellcheck="false" value="' + esc(c.key || '') + '">' +
+      '<div class="form-msg" id="settings-msg"></div>' +
+      '<button type="submit" class="pill solid big">Speichern und testen</button></form>';
+  }
+
+  // ---------------------------------------------------------------- Rendern
+
+  function render() {
+    var active = document.activeElement;
+    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') && document.getElementById('app').contains(active)) {
+      state.pendingRender = true; // nicht beim Tippen zerstören
+      return;
+    }
+    state.pendingRender = false;
+    var now = new Date();
+    var app = document.getElementById('app');
+    if (!getConfig()) { app.innerHTML = setupScreen(); return; }
+    if (!state.snap) {
+      app.innerHTML = headerHtmlSafe(now) + '<div class="loading-block">' + (state.error ? icon('cloudOff') + esc(errorText(state.error)) : icon('refresh', 'spin') + 'Daten werden geladen …') + '</div>';
+      return;
+    }
+    var body = state.view === 'calendar' ? calendarView(now) : state.view === 'todos' ? todosView(now) : homeView(now);
+    app.innerHTML = '<div class="page view-' + state.view + '">' + headerHtml(now) + body + footerStatus() + '</div>' + navHtml();
+  }
+
+  function headerHtmlSafe(now) {
+    var saved = state.snap;
+    state.snap = { events: [], todos: [], members: [] };
+    var h = headerHtml(now);
+    state.snap = saved;
+    return h;
+  }
+
+  function renderModal() {
+    var root = document.getElementById('modal-root');
+    if (!state.modal) { root.innerHTML = ''; return; }
+    var today = todayKey();
+    var title = '', body = '';
+    if (state.modal === 'add') { title = 'Neues To-do'; body = addFormHtml(today, true); }
+    if (state.modal === 'settings') {
+      title = 'Einstellungen';
+      body = settingsFields() + '<p class="muted small">Version ' + VERSION + (state.snap ? ' · Stand ' + hhmm(state.snap.generated) : '') + '</p>';
+    }
+    if (state.modal === 'import') {
+      title = 'Aus Google Notizen übernehmen';
+      body = '<p class="muted">In Google Notizen die Liste öffnen, den Text markieren und kopieren, dann hier einfügen. Jede Zeile wird ein To-do; Kästchen und Spiegelstriche werden entfernt.</p>' +
+        '<form data-form="import"><textarea class="text-input area" name="text" placeholder="Milch kaufen&#10;Kita-Formular abgeben"></textarea>' +
+        '<button type="submit" class="pill solid big">' + icon('download') + 'Übernehmen</button></form>';
+    }
+    root.innerHTML = '<div class="modal-backdrop" data-act="close-modal"></div><div class="modal card cream">' +
+      '<div class="modal-head"><h2>' + esc(title) + '</h2><button class="icon-btn" data-act="close-modal" aria-label="Schließen">' + icon('close') + '</button></div>' +
+      body + '</div>';
+    var first = root.querySelector('input,textarea');
+    if (first && state.modal !== 'settings') { try { first.focus(); } catch (e) { /* iOS fokussiert nur nach Tipp */ } }
+  }
+
+  function tick() {
+    var now = new Date();
+    var today = dayKey(now);
+    if (today !== bootDay && now.getHours() >= 3) { location.reload(); return; } // neuen Code einmal täglich laden
+    var clock = document.getElementById('hm-clock');
+    if (clock) clock.innerHTML = pad(now.getHours()) + ':' + pad(now.getMinutes());
+    var date = document.getElementById('hm-date');
+    if (date && date.innerHTML !== esc(longDate(now).toUpperCase())) render();
+    var night = now.getHours() >= 22 || now.getHours() < 6;
+    document.body.className = night ? 'night' : '';
+  }
+
+  var toastTimer = null;
+  function toast(msg) {
+    var el = document.getElementById('toast');
+    el.innerHTML = esc(msg);
+    el.className = 'toast show';
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.className = 'toast'; }, 3500);
+  }
+
+  // ---------------------------------------------------------------- Daten
+
+  function load(manual) {
+    if (!getConfig() || state.loading) return;
+    state.loading = true;
+    if (manual) render();
+    api('dashboard', {}, function (err, data) {
+      state.loading = false;
+      if (err) {
+        state.error = err;
+        if (manual) toast(errorText(err));
+      } else {
+        state.error = null;
+        state.snap = data;
+        lsSet(LS_SNAPSHOT, data);
+      }
+      render();
+    });
+  }
+
+  function findTodo(id) {
+    var list = state.snap.todos;
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return { todo: list[i], index: i };
+    return null;
+  }
+
+  function saveSnap() { lsSet(LS_SNAPSHOT, state.snap); render(); }
+
+  function toggleTodo(id) {
+    var f = findTodo(id);
+    if (!f) return;
+    var before = f.todo.done;
+    f.todo.done = !before;
+    f.todo.doneAt = f.todo.done ? Date.now() : 0;
+    saveSnap();
+    api('todo_update', { id: id, done: f.todo.done }, function (err, t) {
+      var cur = findTodo(id);
+      if (err) {
+        if (cur) { cur.todo.done = before; saveSnap(); }
+        toast(errorText(err));
+      } else if (cur) { state.snap.todos[cur.index] = t; saveSnap(); }
+    });
+  }
+
+  function addTodo() {
+    var f = state.form;
+    var title = (f.title || '').replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '');
+    if (!title) { toast(errorText('title_missing')); return; }
+    var tmp = { id: 'tmp-' + Date.now(), title: title, who: f.who, due: f.due, done: false, created: Date.now(), doneAt: 0, source: 'manuell' };
+    state.snap.todos.push(tmp);
+    state.form = { title: '', who: f.who, due: '' };
+    if (state.modal === 'add') { state.modal = null; renderModal(); }
+    blurActive();
+    saveSnap();
+    api('todo_add', { title: title, who: tmp.who, due: tmp.due }, function (err, t) {
+      var cur = findTodo(tmp.id);
+      if (err) {
+        if (cur) state.snap.todos.splice(cur.index, 1);
+        state.form.title = title;
+        saveSnap();
+        toast(errorText(err));
+      } else if (cur) { state.snap.todos[cur.index] = t; saveSnap(); }
+    });
+  }
+
+  function editTodo(id) {
+    var f = findTodo(id);
+    if (!f || id.indexOf('tmp-') === 0) return;
+    var title = window.prompt('To-do ändern', f.todo.title);
+    if (title === null) return;
+    title = title.replace(/^\s+|\s+$/g, '');
+    if (!title || title === f.todo.title) return;
+    var old = f.todo.title;
+    f.todo.title = title;
+    saveSnap();
+    api('todo_update', { id: id, title: title }, function (err) {
+      if (err) { var cur = findTodo(id); if (cur) cur.todo.title = old; saveSnap(); toast(errorText(err)); }
+    });
+  }
+
+  function deleteTodo(id) {
+    var f = findTodo(id);
+    if (!f || id.indexOf('tmp-') === 0) return;
+    if (!window.confirm('„' + f.todo.title + '“ löschen?')) return;
+    state.snap.todos.splice(f.index, 1);
+    saveSnap();
+    api('todo_delete', { id: id }, function (err) {
+      if (err) { toast(errorText(err)); load(false); }
+    });
+  }
+
+  function blurActive() {
+    var a = document.activeElement;
+    if (a && a.blur) a.blur();
+  }
+
+  // ---------------------------------------------------------------- Ereignisse
+
+  function closest(el, attr, stopAt) {
+    while (el && el !== stopAt && el.nodeType === 1) {
+      if (el.getAttribute(attr) !== null) return el;
+      el = el.parentNode;
+    }
+    return null;
+  }
+
+  function onClick(ev) {
+    var t = closest(ev.target, 'data-act', ev.currentTarget);
+    if (!t) return;
+    var act = t.getAttribute('data-act');
+    var id = t.getAttribute('data-id');
+    if (act === 'view') { state.view = t.getAttribute('data-view'); render(); window.scrollTo(0, 0); }
+    else if (act === 'who') { state.who = t.getAttribute('data-who'); state.view = 'todos'; render(); }
+    else if (act === 'refresh') load(true);
+    else if (act === 'modal') { state.modal = t.getAttribute('data-modal'); renderModal(); }
+    else if (act === 'close-modal') { state.modal = null; renderModal(); if (state.pendingRender) render(); }
+    else if (act === 'toggle') toggleTodo(id);
+    else if (act === 'edit') editTodo(id);
+    else if (act === 'delete') deleteTodo(id);
+    else if (act === 'form-who' || act === 'form-due') {
+      syncFormFromDom(closest(t, 'data-form', ev.currentTarget));
+      state.form[act === 'form-who' ? 'who' : 'due'] = t.getAttribute('data-val');
+      if (state.modal === 'add') renderModal(); else render();
+    }
+  }
+
+  function syncFormFromDom(form) {
+    if (!form) return;
+    var title = form.querySelector('[data-field="title"]');
+    if (title) state.form.title = title.value;
+  }
+
+  function onInput(ev) {
+    var field = ev.target.getAttribute && ev.target.getAttribute('data-field');
+    if (field === 'title') state.form.title = ev.target.value;
+    if (field === 'due' && ev.target.value) state.form.due = ev.target.value;
+  }
+
+  function onSubmit(ev) {
+    var form = ev.target;
+    var kind = form.getAttribute('data-form');
+    if (!kind) return;
+    ev.preventDefault();
+    if (kind === 'add') { syncFormFromDom(form); addTodo(); }
+    if (kind === 'settings') saveSettings(form);
+    if (kind === 'import') importText(form);
+  }
+
+  function saveSettings(form) {
+    var url = form.url.value.replace(/^\s+|\s+$/g, '');
+    var key = form.key.value.replace(/^\s+|\s+$/g, '');
+    var msg = document.getElementById('settings-msg');
+    if (!/^https:\/\//.test(url) && url !== '/api') { msg.innerHTML = 'Die URL muss mit https:// beginnen.'; return; }
+    msg.innerHTML = 'Teste Verbindung …';
+    api('dashboard', {}, function (err, data) {
+      if (err) { msg.innerHTML = esc(errorText(err)); return; }
+      lsSet(LS_CONFIG, { url: url, key: key });
+      state.snap = data;
+      state.error = null;
+      lsSet(LS_SNAPSHOT, data);
+      state.modal = null;
+      blurActive();
+      renderModal();
+      render();
+      toast('Verbunden');
+    }, { url: url, key: key });
+  }
+
+  function importText(form) {
+    var text = form.text.value;
+    if (!/\S/.test(text)) { toast('Bitte Text einfügen'); return; }
+    api('todo_import', { text: text }, function (err, res) {
+      if (err) { toast(errorText(err)); return; }
+      state.modal = null;
+      blurActive();
+      renderModal();
+      toast(plural(res.count, 'To-do', 'To-dos') + ' übernommen');
+      load(false);
+    });
+  }
+
+  function onFocusOut() {
+    setTimeout(function () {
+      if (state.pendingRender) render();
+    }, 50);
+  }
+
+  // ---------------------------------------------------------------- Start
+
+  function boot() {
+    var app = document.getElementById('app');
+    var modal = document.getElementById('modal-root');
+    var targets = [app, modal];
+    for (var i = 0; i < targets.length; i++) {
+      targets[i].addEventListener('click', onClick, false);
+      targets[i].addEventListener('submit', onSubmit, false);
+      targets[i].addEventListener('input', onInput, false);
+      targets[i].addEventListener('change', onInput, false);
+    }
+    app.addEventListener('focusout', onFocusOut, false);
+    app.addEventListener('blur', onFocusOut, true);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) load(false); }, false);
+
+    render();
+    load(false);
+    setInterval(tick, 10000);
+    setInterval(function () { load(false); }, REFRESH_MS);
+    tick();
+  }
+
+  window.HM = {
+    pad: pad, dayKey: dayKey, parseKey: parseKey, addDaysKey: addDaysKey, diffDays: diffDays,
+    relDay: relDay, nextWeekday: nextWeekday, eventsOn: eventsOn, eventTimeLabel: eventTimeLabel,
+    nextTimedEvent: nextTimedEvent, todoBucket: todoBucket, groupTodos: groupTodos,
+    weatherInfo: weatherInfo, esc: esc, VERSION: VERSION
+  };
+
+  if (!window.HM_NO_BOOT) {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, false);
+    else boot();
+  }
+})();

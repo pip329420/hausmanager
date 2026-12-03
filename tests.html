@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="de">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Hausmanager – Tests</title>
+<style>body{font-family:-apple-system,Segoe UI,sans-serif;padding:20px}.ok{color:#1f8a4c}.fail{color:#b13d2e;font-weight:bold}</style>
+</head>
+<body>
+<h1>Tests</h1>
+<div id="summary"></div>
+<ul id="out"></ul>
+<script>window.HM_NO_BOOT = true;</script>
+<script src="app.js"></script>
+<script>
+(function () {
+  var pass = 0, fail = 0, out = document.getElementById('out');
+  function eq(name, actual, expected) {
+    var a = JSON.stringify(actual), e = JSON.stringify(expected);
+    var ok = a === e;
+    if (ok) pass++; else fail++;
+    var li = document.createElement('li');
+    li.className = ok ? 'ok' : 'fail';
+    li.appendChild(document.createTextNode((ok ? '✓ ' : '✗ ') + name + (ok ? '' : ' – erwartet ' + e + ', erhalten ' + a)));
+    out.appendChild(li);
+  }
+  var H = window.HM;
+
+  // Datumshilfen
+  eq('addDaysKey über Monatsende', H.addDaysKey('2026-12-30', 3), '2027-01-02');
+  eq('addDaysKey über Zeitumstellung', H.addDaysKey('2026-03-28', 2), '2026-03-30');
+  eq('diffDays über Zeitumstellung', H.diffDays('2026-10-24', '2026-10-26'), 2);
+  eq('relDay heute', H.relDay('2026-12-02', '2026-12-02'), 'Heute');
+  eq('relDay morgen', H.relDay('2026-12-03', '2026-12-02'), 'Morgen');
+  eq('relDay gestern', H.relDay('2026-12-01', '2026-12-02'), 'Gestern');
+  eq('relDay Wochentag', H.relDay('2026-12-05', '2026-12-02'), 'Samstag');
+  eq('relDay weit weg', H.relDay('2026-12-14', '2026-12-02'), 'Mo, 14.12.');
+  eq('nextWeekday Samstag', H.nextWeekday('2026-12-02', 6), '2026-12-05');
+  eq('nextWeekday gleicher Tag -> nächste Woche', H.nextWeekday('2026-12-05', 6), '2026-12-12');
+
+  // Termine
+  var s = new Date(2026, 11, 2, 17, 0).getTime();
+  var events = [
+    { id: 'a', title: 'Mehrtägig', allDay: true, startDate: '2026-12-01', endDate: '2026-12-03', kind: 'family' },
+    { id: 'b', title: 'Abend', allDay: false, start: s, end: s + 36e5, startDate: '2026-12-02', endDate: '2026-12-02', kind: 'family' },
+    { id: 'c', title: 'Über Nacht', allDay: false, start: new Date(2026, 11, 2, 22, 0).getTime(), end: new Date(2026, 11, 3, 2, 0).getTime(), startDate: '2026-12-02', endDate: '2026-12-03', kind: 'family' },
+    { id: 'h', title: 'Feiertag', allDay: true, startDate: '2026-12-03', endDate: '2026-12-03', kind: 'holiday' }
+  ];
+  eq('eventsOn: mehrtägig am Mittelteil', H.eventsOn(events, '2026-12-02').map(function (e) { return e.id; }), ['a', 'b', 'c']);
+  eq('eventsOn: Endtag inklusive', H.eventsOn(events, '2026-12-03').map(function (e) { return e.id; }), ['a', 'h', 'c']);
+  eq('eventsOn: danach leer', H.eventsOn(events, '2026-12-04').length, 0);
+  eq('Zeitlabel normal', H.eventTimeLabel(events[1], '2026-12-02'), '17:00');
+  eq('Zeitlabel ganztags', H.eventTimeLabel(events[0], '2026-12-02'), 'ganztags');
+  eq('Zeitlabel über Nacht, Folgetag', H.eventTimeLabel(events[2], '2026-12-03'), 'bis 02:00');
+  eq('nächster Termin', H.nextTimedEvent(events, new Date(2026, 11, 2, 12, 0).getTime()).id, 'b');
+  eq('laufender Termin zählt', H.nextTimedEvent(events, new Date(2026, 11, 2, 17, 30).getTime()).id, 'b');
+  eq('kein Termin mehr', H.nextTimedEvent(events, new Date(2026, 11, 3, 3, 0).getTime()), null);
+
+  // To-dos
+  var todos = [
+    { id: '1', title: 'alt', due: '2026-11-30', done: false, created: 1, who: '' },
+    { id: '2', title: 'heute', due: '2026-12-02', done: false, created: 2, who: 'Philipp' },
+    { id: '3', title: 'später', due: '2026-12-10', done: false, created: 3, who: 'Lau' },
+    { id: '4', title: 'ohne', due: '', done: false, created: 4, who: '' },
+    { id: '5', title: 'fertig', due: '2026-12-01', done: true, created: 5, doneAt: 10, who: '' }
+  ];
+  var g = H.groupTodos(todos, '2026-12-02', '');
+  eq('Gruppen', [g.overdue.length, g.today.length, g.later.length, g.nodate.length, g.done.length], [1, 1, 1, 1, 1]);
+  var gp = H.groupTodos(todos, '2026-12-02', 'Philipp');
+  eq('Personenfilter behält "alle" und eigene', gp.today.length + gp.overdue.length + gp.later.length + gp.nodate.length, 3);
+
+  // Sonstiges
+  eq('Wetter Regen', H.weatherInfo(63, false).icon, 'rain');
+  eq('Wetter klar nachts', H.weatherInfo(0, true).icon, 'moon');
+  eq('Escape', H.esc('<b onclick="x">&\''), '&lt;b onclick=&quot;x&quot;&gt;&amp;&#39;');
+
+  document.getElementById('summary').innerHTML = '<b class="' + (fail ? 'fail' : 'ok') + '">' + pass + ' bestanden, ' + fail + ' fehlgeschlagen</b>';
+  window.TEST_RESULT = { pass: pass, fail: fail };
+})();
+</script>
+</body>
+</html>
