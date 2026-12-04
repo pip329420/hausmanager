@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.1.0';
+  var VERSION = '0.2.0';
   var REFRESH_MS = 5 * 60 * 1000;
   var LS_CONFIG = 'hm.config';
   var LS_SNAPSHOT = 'hm.snapshot';
@@ -136,6 +136,116 @@
 
   function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
 
+  // ---------------------------------------------------------------- Regeln für den Eingang (rein, testbar)
+
+  var MONTH_RE = 'januar|jan|februar|feb|märz|maerz|mär|april|apr|mai|juni|jun|juli|jul|august|aug|september|sept|sep|oktober|okt|november|nov|dezember|dez';
+  var MONTH_IDX = { jan: 0, feb: 1, 'mär': 2, mae: 2, apr: 3, mai: 4, jun: 5, jul: 6, aug: 7, sep: 8, okt: 9, nov: 10, dez: 11 };
+  var WEEKDAY_RE = /(^|[^a-zäöüß])(sonntag|montag|dienstag|mittwoch|donnerstag|freitag|samstag)(?![a-zäöüß])/;
+  var WEEKDAYS = ['sonntag', 'montag', 'dienstag', 'mittwoch', 'donnerstag', 'freitag', 'samstag'];
+
+  function validYmd(y, m, d) {
+    var x = new Date(y, m, d);
+    return x.getFullYear() === y && x.getMonth() === m && x.getDate() === d;
+  }
+
+  /** Ohne Jahresangabe: dieses Jahr, außer der Tag liegt mehr als 14 Tage zurück, dann nächstes Jahr. */
+  function withYear(m, d, ref) {
+    var y = ref.getFullYear();
+    if (!validYmd(y, m, d)) return '';
+    if (new Date(y, m, d).getTime() < ref.getTime() - 14 * 864e5) y++;
+    return validYmd(y, m, d) ? dayKey(new Date(y, m, d)) : '';
+  }
+
+  /** Sucht ein Datum im Text; relativ zum Empfangszeitpunkt. Gibt "yyyy-mm-dd" oder "" zurück. */
+  function findDate(text, receivedMs) {
+    var t = String(text || '').toLowerCase();
+    var ref = new Date(receivedMs);
+    var refKey = dayKey(ref);
+    var m;
+
+    // 12.12. / 12.12.2026 / 12.12.26 (nicht 16.30 Uhr)
+    var num = /(^|[^\d.])(\d{1,2})\.(\d{1,2})\.(\d{4}|\d{2})?(?!\d)/g;
+    while ((m = num.exec(t))) {
+      var d1 = +m[2], mo1 = +m[3] - 1;
+      if (mo1 < 0 || mo1 > 11) continue;
+      if (m[4]) {
+        var y1 = m[4].length === 2 ? 2000 + +m[4] : +m[4];
+        if (validYmd(y1, mo1, d1)) return dayKey(new Date(y1, mo1, d1));
+      } else {
+        var k1 = withYear(mo1, d1, ref);
+        if (k1) return k1;
+      }
+    }
+
+    // 7. Januar / 7 Jan. 2027
+    var named = new RegExp('(^|[^\\d])(\\d{1,2})\\.?\\s*(' + MONTH_RE + ')\\.?(?:\\s+(\\d{4}))?(?![a-zäöüß])', 'g');
+    while ((m = named.exec(t))) {
+      var key3 = m[3].slice(0, 3);
+      var mo2 = MONTH_IDX[key3 === 'mae' ? 'mae' : key3];
+      if (mo2 === undefined) continue;
+      if (m[4]) { if (validYmd(+m[4], mo2, +m[2])) return dayKey(new Date(+m[4], mo2, +m[2])); }
+      else { var k2 = withYear(mo2, +m[2], ref); if (k2) return k2; }
+    }
+
+    // heute / morgen / übermorgen ("Guten Morgen" zählt nicht)
+    m = t.match(/(^|[^a-zäöüß])(übermorgen|morgen|heute)(?![a-zäöüß])/);
+    if (m && !(m[2] === 'morgen' && /guten\s*$/.test(t.slice(0, m.index + m[1].length)))) {
+      return addDaysKey(refKey, m[2] === 'heute' ? 0 : m[2] === 'morgen' ? 1 : 2);
+    }
+
+    // am/bis Freitag (nicht "freitags")
+    m = t.match(WEEKDAY_RE);
+    if (m) {
+      var target = WEEKDAYS.indexOf(m[2]);
+      var add = (target - ref.getDay() + 7) % 7;
+      var before = t.slice(Math.max(0, m.index - 14), m.index + m[1].length);
+      if (add === 0 && /nächste[nm]?\s*$/.test(before)) add = 7;
+      return addDaysKey(refKey, add);
+    }
+    return '';
+  }
+
+  /** Auswertung eines Eingangs-Eintrags für die Anzeige. */
+  function analyzeInbox(it) {
+    var all = (it.title || '') + '\n' + (it.text || '');
+    var lower = all.toLowerCase();
+    var due = findDate(all, it.time || Date.now());
+    return {
+      due: due,
+      action: /(mitbring|mitgeb|abgeb|unterschreib|anmeld|rückmeld|zurückmeld|bezahl|überweis|nicht vergessen|bitte|frist|bis zum|bis spätestens)/.test(lower),
+      closure: /(geschlossen|schließ|schliess|seminartag|teamtag|konzeptionstag|fortbildungstag|streik|bleibt zu|notbetreuung|verkürzt)/.test(lower),
+      needsApp: it.source === 'kita' && !due
+    };
+  }
+
+  /** Vorschlag für den To-do-Titel: Nachrichtentext, sonst Titel; erste Zeile, max. 120 Zeichen. */
+  function todoTitleFor(it) {
+    var base = String(it.text || '').replace(/^\s+|\s+$/g, '') || String(it.title || '');
+    if (it.source === 'mail' && it.title) base = it.title;
+    base = base.split('\n')[0];
+    return base.length > 120 ? base.slice(0, 117) + '…' : base;
+  }
+
+  /** "gerade eben", "vor 5 Min.", "heute 14:05", "gestern 18:30", "Mo, 30.11. 18:30" */
+  function relTime(ms, nowMs) {
+    var diff = nowMs - ms;
+    if (diff < 60000) return 'gerade eben';
+    if (diff < 3600000) return 'vor ' + Math.floor(diff / 60000) + ' Min.';
+    var d = new Date(ms);
+    var n = diffDays(dayKey(d), dayKey(new Date(nowMs)));
+    if (n === 0) return 'heute ' + hhmm(ms);
+    if (n === 1) return 'gestern ' + hhmm(ms);
+    return DAY_SHORT[d.getDay()] + ', ' + d.getDate() + '.' + (d.getMonth() + 1) + '. ' + hhmm(ms);
+  }
+
+  var SOURCES = {
+    kita: { label: 'Kita', icon: 'kita', cls: 'yellow' },
+    arzt: { label: 'Kinderarzt', icon: 'health', cls: 'green' },
+    mail: { label: 'E-Mail', icon: 'mail', cls: 'blue' },
+    sonstiges: { label: 'Hinweis', icon: 'bell', cls: 'grey' }
+  };
+  function sourceMeta(s) { return SOURCES[s] || SOURCES.sonstiges; }
+
   // ---------------------------------------------------------------- Symbole
 
   var ICON_PATHS = {
@@ -161,7 +271,13 @@
     clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
     star: '<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.8l-5.2 2.8 1-5.8-4.3-4.1 5.9-.9z"/>',
     close: '<path d="M6 6l12 12M18 6L6 18"/>',
-    cloudOff: '<path d="M3 3l18 18"/><path d="M8.5 6.3A6 6 0 0 1 17.5 10.5 4 4 0 0 1 20 17M17 18.5H7a3.5 3.5 0 0 1-.9-6.9 6 6 0 0 1 .4-1.6"/>'
+    cloudOff: '<path d="M3 3l18 18"/><path d="M8.5 6.3A6 6 0 0 1 17.5 10.5 4 4 0 0 1 20 17M17 18.5H7a3.5 3.5 0 0 1-.9-6.9 6 6 0 0 1 .4-1.6"/>',
+    inbox: '<path d="M3.5 13.5l2.6-7.2A2 2 0 0 1 8 5h8a2 2 0 0 1 1.9 1.3l2.6 7.2V18a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M3.5 13.5h5l1.5 2.5h4l1.5-2.5h5"/>',
+    mail: '<rect x="3.5" y="5.5" width="17" height="13" rx="2.5"/><path d="M4 7l8 6 8-6"/>',
+    kita: '<circle cx="12" cy="12" r="8.5"/><path d="M8.5 14a4 4 0 0 0 7 0"/><path d="M9.5 10h.01M14.5 10h.01"/>',
+    health: '<path d="M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7a4.3 4.3 0 0 1 7.5 2.8C19.5 15.4 12 20 12 20z"/><path d="M7 12h2.5l1.5-2.5 2 5 1.5-2.5H17"/>',
+    bell: '<path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>',
+    external: '<path d="M14 4.5h5.5V10M19.5 4.5L11 13"/><path d="M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/>'
   };
 
   function icon(name, cls) {
@@ -230,6 +346,7 @@
     snap: lsGet(LS_SNAPSHOT),
     view: 'home',
     who: '',
+    inboxFilter: '',
     modal: null,
     loading: false,
     error: null,
@@ -240,6 +357,7 @@
 
   function todayKey() { return dayKey(new Date()); }
   function members() { return (state.snap && state.snap.members) || []; }
+  function inboxItems() { return (state.snap && state.snap.inbox) || []; }
   function memberColor(name) {
     var m = members();
     for (var i = 0; i < m.length; i++) if (m[i] === name) return AVATAR_COLORS[i % AVATAR_COLORS.length];
@@ -265,10 +383,13 @@
     h += '<div class="top-left">';
     h += '<div class="eyebrow light" id="hm-date">' + esc(longDate(now).toUpperCase()) + '</div>';
     h += '<div class="clock-row"><div class="clock" id="hm-clock">' + pad(now.getHours()) + ':' + pad(now.getMinutes()) + '</div>';
-    h += '<button class="round-btn glass" data-act="view" data-view="calendar" aria-label="Kalender">' + icon('calendar') +
+    var nInbox = (snap.inbox || []).length;
+    h += '<button class="round-btn glass hide-phone" data-act="view" data-view="calendar" aria-label="Kalender">' + icon('calendar') +
       (nEvents ? '<span class="badge yellow">' + nEvents + '</span>' : '') + '</button>';
     h += '<button class="round-btn glass" data-act="view" data-view="todos" aria-label="To-dos">' + icon('list') +
       (nDue ? '<span class="badge red">' + nDue + '</span>' : '') + '</button>';
+    h += '<button class="round-btn glass" data-act="view" data-view="inbox" aria-label="Eingang">' + icon('inbox') +
+      (nInbox ? '<span class="badge blue">' + nInbox + '</span>' : '') + '</button>';
     h += '</div></div>';
 
     h += '<div class="top-right">';
@@ -325,7 +446,9 @@
     if (sub) h += '<div class="subline">' + sub + '</div>';
     h += '</div>';
     h += '<div class="status-actions">';
-    h += '<button class="pill glass" data-act="refresh">' + icon('refresh') + 'Aktualisieren</button>';
+    var nInbox = inboxItems().length;
+    if (nInbox) h += '<button class="pill glass" data-act="view" data-view="inbox"><span class="dot-blue"></span>' + plural(nInbox, 'Nachricht', 'Nachrichten') + '</button>';
+    else h += '<button class="pill glass" data-act="refresh">' + icon('refresh') + 'Aktualisieren</button>';
     h += '<button class="pill solid" data-act="modal" data-modal="add">' + icon('plus') + 'To-do</button>';
     h += '</div></section>';
     return h;
@@ -482,6 +605,7 @@
     var f = state.form;
     var m = members();
     var h = '<form class="add-form" data-form="add" autocomplete="off">';
+    if (inModal && f.inboxId) h += '<div class="from-inbox">' + icon('inbox') + 'Aus dem Eingang – wird dort als erledigt markiert</div>';
     h += '<input class="text-input" data-field="title" maxlength="300" placeholder="Was ist zu tun?" value="' + esc(f.title) + '"' + (inModal ? ' autofocus' : '') + '>';
     h += '<div class="form-label">Für wen</div><div class="pill-row">';
     h += '<button type="button" class="pill small' + (f.who === '' ? ' active' : '') + '" data-act="form-who" data-val="">Alle</button>';
@@ -538,11 +662,71 @@
     return h;
   }
 
+  function inboxCard(it, now) {
+    var src = sourceMeta(it.source);
+    var a = analyzeInbox(it);
+    var today = dayKey(now);
+    var h = '<li class="card cream inbox-item">';
+    h += '<div class="inbox-head"><span class="icon-circle ' + src.cls + '">' + icon(src.icon) + '</span>';
+    h += '<div class="inbox-meta"><b>' + esc(src.label) + '</b>' + (it.app ? ' · ' + esc(it.app) : '') + '<br><span class="muted">' + esc(relTime(it.time, now.getTime())) + '</span></div></div>';
+    var showTitle = it.title && it.title !== it.app;
+    if (showTitle) h += '<div class="inbox-title">' + esc(it.title) + '</div>';
+    if (it.text) h += '<div class="inbox-text">' + esc(it.text) + '</div>';
+    var chips = '';
+    if (a.due) {
+      var near = Math.abs(diffDays(today, a.due)) < 7;
+      chips += '<span class="chip today">' + icon('calendar') + esc(relDay(a.due, today)) + (near ? ' · ' + esc(shortDate(a.due)) : '') + '</span>';
+    }
+    if (a.closure) chips += '<span class="chip overdue">Betreuung: zu oder kürzer</span>';
+    if (a.action) chips += '<span class="chip">Aufgabe?</span>';
+    if (chips) h += '<div class="inbox-chips">' + chips + '</div>';
+    if (a.needsApp) h += '<div class="hint">' + icon('external') + 'Datum und Details stehen nur in LiveKid</div>';
+    h += '<div class="inbox-actions">';
+    h += '<button class="pill small dark" data-act="inbox-todo" data-id="' + esc(it.id) + '">' + icon('plus') + 'Als To-do</button>';
+    h += '<button class="pill small" data-act="inbox-done" data-id="' + esc(it.id) + '">' + icon('check') + 'Erledigt</button>';
+    if (it.link) h += '<a class="pill small" href="' + esc(it.link) + '" target="_blank" rel="noopener noreferrer">' + icon('external') + 'In Gmail</a>';
+    h += '</div></li>';
+    return h;
+  }
+
+  function inboxView(now) {
+    var all = inboxItems();
+    var f = state.inboxFilter;
+    var list = [];
+    var counts = { kita: 0, arzt: 0, mail: 0, sonstiges: 0 };
+    for (var i = 0; i < all.length; i++) {
+      counts[SOURCES[all[i].source] ? all[i].source : 'sonstiges']++;
+      if (!f || all[i].source === f || (f === 'sonstiges' && !SOURCES[all[i].source])) list.push(all[i]);
+    }
+    var h = '<section class="page-head"><div><div class="eyebrow light">EINGANG</div><h1 class="headline">' +
+      (all.length ? plural(all.length, 'neue Nachricht', 'neue Nachrichten') : 'Alles gelesen') + '</h1></div>';
+    h += '<div class="pill-row">';
+    h += '<button class="pill glass' + (!f ? ' active' : '') + '" data-act="inbox-filter" data-val="">Alle</button>';
+    var order = ['kita', 'arzt', 'mail', 'sonstiges'];
+    for (var k = 0; k < order.length; k++) {
+      if (!counts[order[k]]) continue;
+      h += '<button class="pill glass' + (f === order[k] ? ' active' : '') + '" data-act="inbox-filter" data-val="' + order[k] + '">' +
+        esc(SOURCES[order[k]].label) + ' <span class="pill-count">' + counts[order[k]] + '</span></button>';
+    }
+    h += '</div></section>';
+    if (!list.length) {
+      h += '<div class="card glass-card"><div class="empty light">Keine neuen Nachrichten. Kita- und Praxis-Benachrichtigungen kommen über MacroDroid, Mails über das Gmail-Label.</div></div>';
+      return h;
+    }
+    h += '<ul class="inbox-list">';
+    for (var j = 0; j < list.length; j++) h += inboxCard(list[j], now);
+    h += '</ul>';
+    if (list.length > 1) h += '<button class="pill glass" data-act="inbox-all">' + icon('check') + 'Alle ' + list.length + ' als erledigt markieren</button>';
+    return h;
+  }
+
   function navHtml() {
-    var items = [['home', 'home', 'Heute'], ['calendar', 'calendar', 'Kalender'], ['todos', 'list', 'To-dos']];
+    var n = inboxItems().length;
+    var items = [['home', 'home', 'Heute'], ['calendar', 'calendar', 'Kalender'], ['todos', 'list', 'To-dos'], ['inbox', 'inbox', 'Eingang']];
     var h = '<nav class="bottom-nav">';
     for (var i = 0; i < items.length; i++) {
-      h += '<button class="nav-item' + (state.view === items[i][0] ? ' active' : '') + '" data-act="view" data-view="' + items[i][0] + '">' + icon(items[i][1]) + '<span>' + items[i][2] + '</span></button>';
+      h += '<button class="nav-item' + (state.view === items[i][0] ? ' active' : '') + '" data-act="view" data-view="' + items[i][0] + '">' + icon(items[i][1]) + '<span>' + items[i][2] + '</span>' +
+        (items[i][0] === 'inbox' && n ? '<i class="nav-count">' + n + '</i>' : '') + '</button>';
     }
     h += '</nav>';
     h += '<button class="fab glass" data-act="modal" data-modal="add" aria-label="To-do hinzufügen">' + icon('pencil') + '</button>';
@@ -592,7 +776,8 @@
       app.innerHTML = headerHtmlSafe(now) + '<div class="loading-block">' + (state.error ? icon('cloudOff') + esc(errorText(state.error)) : icon('refresh', 'spin') + 'Daten werden geladen …') + '</div>';
       return;
     }
-    var body = state.view === 'calendar' ? calendarView(now) : state.view === 'todos' ? todosView(now) : homeView(now);
+    var body = state.view === 'calendar' ? calendarView(now) : state.view === 'todos' ? todosView(now) :
+      state.view === 'inbox' ? inboxView(now) : homeView(now);
     app.innerHTML = '<div class="page view-' + state.view + '">' + headerHtml(now) + body + footerStatus() + '</div>' + navHtml();
   }
 
@@ -697,19 +882,28 @@
     var title = (f.title || '').replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '');
     if (!title) { toast(errorText('title_missing')); return; }
     var tmp = { id: 'tmp-' + Date.now(), title: title, who: f.who, due: f.due, done: false, created: Date.now(), doneAt: 0, source: 'manuell' };
+    var inboxId = f.inboxId || '';
+    var removed = inboxId ? removeInboxLocal(inboxId) : null;
     state.snap.todos.push(tmp);
     state.form = { title: '', who: f.who, due: '' };
     if (state.modal === 'add') { state.modal = null; renderModal(); }
     blurActive();
     saveSnap();
-    api('todo_add', { title: title, who: tmp.who, due: tmp.due }, function (err, t) {
+    var payload = { title: title, who: tmp.who, due: tmp.due };
+    if (inboxId) payload.inbox_id = inboxId;
+    api('todo_add', payload, function (err, t) {
       var cur = findTodo(tmp.id);
       if (err) {
         if (cur) state.snap.todos.splice(cur.index, 1);
+        if (removed) state.snap.inbox.splice(removed.index, 0, removed.item);
         state.form.title = title;
         saveSnap();
         toast(errorText(err));
-      } else if (cur) { state.snap.todos[cur.index] = t; saveSnap(); }
+      } else {
+        if (cur) state.snap.todos[cur.index] = t;
+        saveSnap();
+        if (inboxId) toast('To-do angelegt');
+      }
     });
   }
 
@@ -739,6 +933,41 @@
     });
   }
 
+  function removeInboxLocal(id) {
+    var list = inboxItems();
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === id) return { index: i, item: list.splice(i, 1)[0] };
+    }
+    return null;
+  }
+
+  function findInbox(id) {
+    var list = inboxItems();
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return null;
+  }
+
+  function inboxToTodo(id) {
+    var it = findInbox(id);
+    if (!it) return;
+    state.form = { title: todoTitleFor(it), who: '', due: analyzeInbox(it).due, inboxId: id };
+    state.modal = 'add';
+    renderModal();
+  }
+
+  function inboxDone(ids) {
+    var removed = [];
+    for (var i = 0; i < ids.length; i++) {
+      var r = removeInboxLocal(ids[i]);
+      if (r) removed.push(r.item);
+    }
+    if (!removed.length) return;
+    saveSnap();
+    api('inbox_update', { ids: ids, status: 'erledigt' }, function (err) {
+      if (err) { toast(errorText(err)); load(false); }
+    });
+  }
+
   function blurActive() {
     var a = document.activeElement;
     if (a && a.blur) a.blur();
@@ -763,7 +992,21 @@
     else if (act === 'who') { state.who = t.getAttribute('data-who'); state.view = 'todos'; render(); }
     else if (act === 'refresh') load(true);
     else if (act === 'modal') { state.modal = t.getAttribute('data-modal'); renderModal(); }
-    else if (act === 'close-modal') { state.modal = null; renderModal(); if (state.pendingRender) render(); }
+    else if (act === 'close-modal') {
+      if (state.form.inboxId) state.form = { title: '', who: '', due: '' };
+      state.modal = null; renderModal(); if (state.pendingRender) render();
+    }
+    else if (act === 'inbox-todo') inboxToTodo(id);
+    else if (act === 'inbox-done') inboxDone([id]);
+    else if (act === 'inbox-filter') { state.inboxFilter = t.getAttribute('data-val'); render(); }
+    else if (act === 'inbox-all') {
+      var ids = [];
+      var all = inboxItems();
+      for (var i = 0; i < all.length; i++) {
+        if (!state.inboxFilter || all[i].source === state.inboxFilter) ids.push(all[i].id);
+      }
+      if (ids.length && window.confirm(plural(ids.length, 'Nachricht', 'Nachrichten') + ' als erledigt markieren?')) inboxDone(ids);
+    }
     else if (act === 'toggle') toggleTodo(id);
     else if (act === 'edit') editTodo(id);
     else if (act === 'delete') deleteTodo(id);
@@ -862,7 +1105,8 @@
     pad: pad, dayKey: dayKey, parseKey: parseKey, addDaysKey: addDaysKey, diffDays: diffDays,
     relDay: relDay, nextWeekday: nextWeekday, eventsOn: eventsOn, eventTimeLabel: eventTimeLabel,
     nextTimedEvent: nextTimedEvent, todoBucket: todoBucket, groupTodos: groupTodos,
-    weatherInfo: weatherInfo, esc: esc, VERSION: VERSION
+    weatherInfo: weatherInfo, esc: esc, VERSION: VERSION,
+    findDate: findDate, analyzeInbox: analyzeInbox, todoTitleFor: todoTitleFor, relTime: relTime
   };
 
   if (!window.HM_NO_BOOT) {

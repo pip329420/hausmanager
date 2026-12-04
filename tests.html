@@ -66,6 +66,33 @@
   var gp = H.groupTodos(todos, '2026-12-02', 'Philipp');
   eq('Personenfilter behält "alle" und eigene', gp.today.length + gp.overdue.length + gp.later.length + gp.nodate.length, 3);
 
+  // Eingang: Datumserkennung (empfangen am Mittwoch, 2.12.2026, 10:00)
+  var rx = new Date(2026, 11, 2, 10, 0).getTime();
+  eq('Datum: Seminartag in Februar 27 -> keins', H.findDate('Seminartag in Februar 27', rx), '');
+  eq('Datum: 12.12.', H.findDate('Am 12.12. ist Weihnachtsfeier', rx), '2026-12-12');
+  eq('Datum: 15.01.2027', H.findDate('U7 am 15.01.2027 um 9.40 Uhr', rx), '2027-01-15');
+  eq('Datum: 10.1. -> nächstes Jahr', H.findDate('bis zum 10.1. überweisen', rx), '2027-01-10');
+  eq('Datum: 3.1.27', H.findDate('Start 3.1.27', rx), '2027-01-03');
+  eq('Datum: Uhrzeit ist kein Datum', H.findDate('Abholung um 16.30 Uhr', rx), '');
+  eq('Datum: 7. Januar', H.findDate('Termin am 7. Januar', rx), '2027-01-07');
+  eq('Datum: 24 Dez', H.findDate('Fest am 24 Dez.', rx), '2026-12-24');
+  eq('Datum: 30. Nov liegt kurz zurück -> dieses Jahr', H.findDate('Fotos vom 30. November', rx), '2026-11-30');
+  eq('Datum: morgen', H.findDate('Morgen bleibt die Krippe zu', rx), '2026-12-03');
+  eq('Datum: übermorgen', H.findDate('übermorgen Ausflug', rx), '2026-12-04');
+  eq('Datum: Guten Morgen zählt nicht', H.findDate('Guten Morgen liebe Eltern', rx), '');
+  eq('Datum: bis Freitag', H.findDate('Bitte bis Freitag Gummistiefel mitbringen', rx), '2026-12-04');
+  eq('Datum: am Mittwoch = heute', H.findDate('am Mittwoch Turnen', rx), '2026-12-02');
+  eq('Datum: nächsten Mittwoch', H.findDate('nächsten Mittwoch Turnen', rx), '2026-12-09');
+  eq('Datum: freitags ist keins', H.findDate('freitags gibt es Obst', rx), '');
+  var an = H.analyzeInbox({ source: 'kita', title: 'Krippe', text: 'Seminartag in Februar 27', time: rx });
+  eq('Analyse Seminartag', [an.due, an.closure, an.needsApp, an.action], ['', true, true, false]);
+  var an2 = H.analyzeInbox({ source: 'kita', title: 'Löwen', text: 'Bitte bis Freitag Matschhose mitbringen', time: rx });
+  eq('Analyse Mitbringen', [an2.due, an2.closure, an2.needsApp, an2.action], ['2026-12-04', false, false, true]);
+  eq('To-do-Titel aus Text', H.todoTitleFor({ source: 'kita', title: 'Krippe', text: 'Seminartag in Februar 27\nMehr Infos' }), 'Seminartag in Februar 27');
+  eq('To-do-Titel bei Mail = Betreff', H.todoTitleFor({ source: 'mail', title: 'Elternbeitrag', text: 'Liebe Eltern' }), 'Elternbeitrag');
+  eq('relTime Minuten', H.relTime(rx - 5 * 60000, rx), 'vor 5 Min.');
+  eq('relTime gestern', H.relTime(new Date(2026, 11, 1, 18, 30).getTime(), rx), 'gestern 18:30');
+
   // Sonstiges
   eq('Wetter Regen', H.weatherInfo(63, false).icon, 'rain');
   eq('Wetter klar nachts', H.weatherInfo(0, true).icon, 'moon');
