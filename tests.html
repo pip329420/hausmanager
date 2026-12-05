@@ -56,14 +56,14 @@
   // To-dos
   var todos = [
     { id: '1', title: 'alt', due: '2026-11-30', done: false, created: 1, who: '' },
-    { id: '2', title: 'heute', due: '2026-12-02', done: false, created: 2, who: 'Philipp' },
-    { id: '3', title: 'später', due: '2026-12-10', done: false, created: 3, who: 'Lau' },
+    { id: '2', title: 'heute', due: '2026-12-02', done: false, created: 2, who: 'Max' },
+    { id: '3', title: 'später', due: '2026-12-10', done: false, created: 3, who: 'Evi' },
     { id: '4', title: 'ohne', due: '', done: false, created: 4, who: '' },
     { id: '5', title: 'fertig', due: '2026-12-01', done: true, created: 5, doneAt: 10, who: '' }
   ];
   var g = H.groupTodos(todos, '2026-12-02', '');
   eq('Gruppen', [g.overdue.length, g.today.length, g.later.length, g.nodate.length, g.done.length], [1, 1, 1, 1, 1]);
-  var gp = H.groupTodos(todos, '2026-12-02', 'Philipp');
+  var gp = H.groupTodos(todos, '2026-12-02', 'Max');
   eq('Personenfilter behält "alle" und eigene', gp.today.length + gp.overdue.length + gp.later.length + gp.nodate.length, 3);
 
   // Eingang: Datumserkennung (empfangen am Mittwoch, 2.12.2026, 10:00)
@@ -94,8 +94,8 @@
   eq('relTime gestern', H.relTime(new Date(2026, 11, 1, 18, 30).getTime(), rx), 'gestern 18:30');
 
   // Wer macht was
-  var mem = ['Philipp', 'Laura'];
-  var ali = { Laura: ['Lau', 'Mama'] };
+  var mem = ['Max', 'Eva'];
+  var ali = { Eva: ['Evi', 'Mama'] };
   var ms = H.buildMatchers(mem, ali);
   function ev(title, opt) {
     opt = opt || {};
@@ -104,40 +104,49 @@
     else e.allDay = true;
     return e;
   }
-  eq('Name im Titel', H.eventPeople(ev('Philipp Büro'), ms), ['Philipp']);
-  eq('Name am Ende', H.eventPeople(ev('Zahnarzt Philipp'), ms), ['Philipp']);
-  eq('Wortgrenze: Philippa ist nicht Philipp', H.eventPeople(ev('Philippa Geburtstag'), ms), []);
-  eq('Kürzel', H.eventPeople(ev('Mama bringt'), ms), ['Laura']);
-  eq('Kürzel Groß/klein', H.eventPeople(ev('LAU Homeoffice'), ms), ['Laura']);
-  eq('Kürzel nicht als Wortteil ("Laufen")', H.eventPeople(ev('Laufen gehen'), ms), []);
-  eq('Name nur in der Notiz', H.eventPeople(ev('BV in Wolfsburg', { note: 'Philipp braucht Auto' }), ms), ['Philipp']);
-  eq('Beide Personen', H.eventPeople(ev('Philipp & Lau: Elternabend'), ms), ['Philipp', 'Laura']);
-  eq('Feiertag gehört niemandem', H.eventPeople(ev('Philipp-Tag', { kind: 'holiday' }), ms), []);
-  eq('Name entfernen vorne', H.stripNames('Philipp Büro', ms), 'Büro');
-  eq('Name entfernen hinten', H.stripNames('Zahnarzt Philipp', ms), 'Zahnarzt');
-  eq('Namen entfernen mit &', H.stripNames('Philipp & Lau: Elternabend', ms), 'Elternabend');
-  eq('Nur Name bleibt erhalten', H.stripNames('Philipp', ms), 'Philipp');
+  eq('Name im Titel', H.eventPeople(ev('Max Büro'), ms), ['Max']);
+  eq('Name am Ende', H.eventPeople(ev('Zahnarzt Max'), ms), ['Max']);
+  eq('Wortgrenze: Maxi ist nicht Max', H.eventPeople(ev('Maxi Geburtstag'), ms), []);
+  eq('Kürzel', H.eventPeople(ev('Mama bringt'), ms), ['Eva']);
+  eq('Kürzel Groß/klein', H.eventPeople(ev('EVI Homeoffice'), ms), ['Eva']);
+  eq('Kürzel nicht als Wortteil ("Evidenz")', H.eventPeople(ev('Evidenz prüfen'), ms), []);
+  eq('Name nur in der Notiz', H.eventPeople(ev('Messe in Hamburg', { note: 'Max braucht Auto' }), ms), ['Max']);
+  eq('Beide Personen', H.eventPeople(ev('Max & Evi: Elternabend'), ms), ['Max', 'Eva']);
+  eq('Feiertag gehört niemandem', H.eventPeople(ev('Max-Tag', { kind: 'holiday' }), ms), []);
+  eq('Name entfernen vorne', H.stripNames('Max Büro', ms), 'Büro');
+  eq('Name entfernen hinten', H.stripNames('Zahnarzt Max', ms), 'Zahnarzt');
+  eq('Namen entfernen mit &', H.stripNames('Max & Evi: Elternabend', ms), 'Elternabend');
+  eq('Nur Name bleibt erhalten', H.stripNames('Max', ms), 'Max');
   eq('Status Büro', H.statusFor('Büro').label, 'Büro');
   eq('Status Homeoffice vor Büro', H.statusFor('Home Office').label, 'Homeoffice');
   eq('Status HO', H.statusFor('HO').label, 'Homeoffice');
   eq('Status Urlaub', H.statusFor('Urlaub Ostsee').label, 'Frei');
-  eq('Status unbekannt = Titel', H.statusFor('BV in Wolfsburg').label, 'BV in Wolfsburg');
+  eq('Status unbekannt = Titel', H.statusFor('Messe in Hamburg').label, 'Messe in Hamburg');
   eq('Dienst bringt', H.dutyFor('Mama bringt'), 'bring');
-  eq('Dienst holt ab', H.dutyFor('Philipp holt Kind ab'), 'pick');
+  eq('Dienst holt ab', H.dutyFor('Max holt Kind ab'), 'pick');
   eq('Abholung Paket ist kein Dienst', H.dutyFor('Abholung Paket'), '');
   var pd = H.peopleDay([
-    ev('Philipp Büro'),
-    ev('Lau Urlaub', { from: '2026-12-01', to: '2026-12-04' }),
-    ev('Lau holt ab', { h: 16 }),
-    ev('Philipp Zahnarzt', { h: 9 }),
+    ev('Max Büro'),
+    ev('Evi Urlaub', { from: '2026-12-01', to: '2026-12-04' }),
+    ev('Evi holt ab', { h: 16 }),
+    ev('Max Zahnarzt', { h: 9 }),
     ev('Kinderturnen', { h: 15 }),
-    ev('Philipp Büro', { from: '2026-12-03' })
+    ev('Max Büro', { from: '2026-12-03' })
   ], mem, ali, '2026-12-02');
-  eq('peopleDay Philipp Status', pd[0].status.map(function (s) { return s.label; }), ['Büro']);
-  eq('peopleDay Philipp Termine', pd[0].items.map(function (i) { return i.time + ' ' + i.title; }), ['09:00 Zahnarzt']);
-  eq('peopleDay Laura mehrtägiger Urlaub', pd[1].status.map(function (s) { return s.label; }), ['Frei']);
-  eq('peopleDay Laura Abholdienst', pd[1].duties, [{ kind: 'pick', time: '16:00' }]);
+  eq('peopleDay Max Status', pd[0].status.map(function (s) { return s.label; }), ['Büro']);
+  eq('peopleDay Max Termine', pd[0].items.map(function (i) { return i.time + ' ' + i.title; }), ['09:00 Zahnarzt']);
+  eq('peopleDay Eva mehrtägiger Urlaub', pd[1].status.map(function (s) { return s.label; }), ['Frei']);
+  eq('peopleDay Eva Abholdienst', pd[1].duties, [{ kind: 'pick', time: '16:00' }]);
   eq('peopleDay Termin ohne Name zählt nicht', pd[0].items.length + pd[1].items.length, 1);
+
+  // Sicherheit
+  eq('API-URL Apps Script', H.validApiUrl('https://script.google.com/macros/s/AKfycbx_Ab-12/exec'), true);
+  eq('API-URL fremder Host', H.validApiUrl('https://script.google.com.evil.example/macros/s/x/exec'), false);
+  eq('API-URL ohne https', H.validApiUrl('http://script.google.com/macros/s/x/exec'), false);
+  eq('API-URL anderer Pfad', H.validApiUrl('https://script.google.com/macros/s/x/exec?x=1'), false);
+  eq('Mail-Link Gmail', H.safeMailLink('https://mail.google.com/mail/u/0/#all/18c'), 'https://mail.google.com/mail/u/0/#all/18c');
+  eq('Mail-Link javascript:', H.safeMailLink('javascript:alert(1)'), '');
+  eq('Mail-Link fremd', H.safeMailLink('https://mail.google.com.evil.example/'), '');
 
   // Sonstiges
   eq('Wetter Regen', H.weatherInfo(63, false).icon, 'rain');

@@ -6,11 +6,14 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.3.0';
+  var VERSION = '0.3.1';
   var REFRESH_MS = 5 * 60 * 1000;
   var LS_CONFIG = 'hm.config';
   var LS_SNAPSHOT = 'hm.snapshot';
-  var DEV_KEY = 'entwicklung-schluessel-0123456789abcdef';
+  var DEV_KEY = 'entwicklung-schluessel-0123456789abcdef'; // nur für den lokalen Mock-Server
+  // Nur echte Apps-Script-Web-Apps: So kann der Schlüssel nie an eine fremde Adresse gehen.
+  var API_URL_RE = /^https:\/\/script\.google\.com\/(?:a\/[A-Za-z0-9.\-]+\/)?macros\/s\/[A-Za-z0-9_\-]+\/exec$/;
+  var MIN_KEY_LENGTH = 32;
 
   var DAY_NAMES = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
   var DAY_SHORT = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
@@ -26,6 +29,11 @@
   /** Tage von a bis b (b - a), robust gegen Zeitumstellung. */
   function diffDays(a, b) { return Math.round((parseKey(b).getTime() - parseKey(a).getTime()) / 864e5); }
   function hhmm(ms) { var d = new Date(ms); return pad(d.getHours()) + ':' + pad(d.getMinutes()); }
+
+  function isDev() { return location.port === '8787' && /^(localhost|127\.0\.0\.1)$/.test(location.hostname); }
+  function validApiUrl(u) { return API_URL_RE.test(String(u || '')) || (u === '/api' && isDev()); }
+  /** Nur Links zu Gmail werden als Link angezeigt (kein javascript: o. Ä.). */
+  function safeMailLink(u) { return /^https:\/\/mail\.google\.com\/[^\s"'<>]*$/.test(String(u || '')) ? String(u) : ''; }
 
   function esc(s) {
     return String(s == null ? '' : s)
@@ -142,7 +150,7 @@
 
   function reEscape(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 
-  /** Ein Suchmuster pro Person aus Name und Kürzeln; nur ganze Wörter ("Philippa" ist nicht "Philipp"). */
+  /** Ein Suchmuster pro Person aus Name und Kürzeln; nur ganze Wörter ("Maxi" ist nicht "Max"). */
   function buildMatchers(memberList, aliases) {
     var out = [];
     aliases = aliases || {};
@@ -165,7 +173,7 @@
     return out;
   }
 
-  /** Titel ohne die Namen der Personen ("Philipp Büro" -> "Büro", "Philipp & Lau: Elternabend" -> "Elternabend"). */
+  /** Titel ohne die Namen der Personen ("Max Büro" -> "Büro", "Max & Eva: Elternabend" -> "Elternabend"). */
   function stripNames(title, matchers) {
     var t = String(title || '');
     for (var i = 0; i < matchers.length; i++) {
@@ -398,8 +406,8 @@
 
   function getConfig() {
     var c = lsGet(LS_CONFIG);
-    if (c && c.url && c.key) return c;
-    if (location.port === '8787') return { url: '/api', key: DEV_KEY }; // lokaler Mock-Server
+    if (c && c.url && c.key && validApiUrl(c.url)) return c;
+    if (isDev()) return { url: '/api', key: DEV_KEY }; // lokaler Mock-Server
     return null;
   }
 
@@ -624,14 +632,14 @@
       return h;
     }
     var wi = weatherInfo(w.code, isNight(w, now));
-    h += '<div class="weather-body"><div class="weather-now"><div class="big-temp">' + w.t + '°</div>';
-    h += '<div class="muted-light">' + esc(wi.text) + ' · H ' + w.high + '° · T ' + w.low + '°</div></div>';
+    h += '<div class="weather-body"><div class="weather-now"><div class="big-temp">' + esc(w.t) + '°</div>';
+    h += '<div class="muted-light">' + esc(wi.text) + ' · H ' + esc(w.high) + '° · T ' + esc(w.low) + '°</div></div>';
     h += '<div class="hours">';
     for (var i = 0; i < w.hours.length; i++) {
       var hr = w.hours[i];
       var hn = parseInt(hr.h, 10);
       var night = (pad(hn) + ':00') < w.sunrise || (pad(hn) + ':00') >= w.sunset;
-      h += '<div class="hour"><span>' + esc(hr.h) + '</span>' + icon(weatherInfo(hr.code, night).icon) + '<b>' + hr.t + '°</b></div>';
+      h += '<div class="hour"><span>' + esc(hr.h) + '</span>' + icon(weatherInfo(hr.code, night).icon) + '<b>' + esc(hr.t) + '°</b></div>';
     }
     h += '</div></div></div>';
     return h;
@@ -859,7 +867,8 @@
     h += '<div class="inbox-actions">';
     h += '<button class="pill small dark" data-act="inbox-todo" data-id="' + esc(it.id) + '">' + icon('plus') + 'Als To-do</button>';
     h += '<button class="pill small" data-act="inbox-done" data-id="' + esc(it.id) + '">' + icon('check') + 'Erledigt</button>';
-    if (it.link) h += '<a class="pill small" href="' + esc(it.link) + '" target="_blank" rel="noopener noreferrer">' + icon('external') + 'In Gmail</a>';
+    var link = safeMailLink(it.link);
+    if (link) h += '<a class="pill small" href="' + esc(link) + '" target="_blank" rel="noopener noreferrer">' + icon('external') + 'In Gmail</a>';
     h += '</div></li>';
     return h;
   }
@@ -930,7 +939,7 @@
     var c = lsGet(LS_CONFIG) || {};
     return '<form data-form="settings" autocomplete="off">' +
       '<div class="form-label">Web-App-URL</div><input class="text-input" name="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec" value="' + esc(c.url || '') + '">' +
-      '<div class="form-label">Geräte-Schlüssel</div><input class="text-input" name="key" type="password" autocapitalize="off" autocorrect="off" spellcheck="false" value="' + esc(c.key || '') + '">' +
+      '<div class="form-label">Geräte-Schlüssel</div><input class="text-input" name="key" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="' + (c.key ? 'gespeichert – leer lassen zum Behalten' : '') + '">' +
       '<div class="form-msg" id="settings-msg"></div>' +
       '<button type="submit" class="pill solid big">Speichern und testen</button></form>';
   }
@@ -973,7 +982,8 @@
     if (state.modal === 'edit' && state.editForm) { title = 'To-do bearbeiten'; body = addFormHtml(today, true, state.editForm); }
     if (state.modal === 'settings') {
       title = 'Einstellungen';
-      body = settingsFields() + '<p class="muted small">Version ' + VERSION + (state.snap ? ' · Stand ' + hhmm(state.snap.generated) : '') + '</p>';
+      body = settingsFields() + '<button type="button" class="pill big ghost-danger" data-act="logout">Dieses Gerät abmelden</button>' +
+        '<p class="muted small">Version ' + VERSION + (state.snap ? ' · Stand ' + hhmm(state.snap.generated) : '') + '</p>';
     }
     if (state.modal === 'import') {
       title = 'Aus Google Notizen übernehmen';
@@ -1019,6 +1029,8 @@
       state.loading = false;
       if (err) {
         state.error = err;
+        // Schlüssel ungültig (z. B. nach rotateDeviceKey): gespeicherte Familiendaten vom Gerät entfernen.
+        if (err === 'unauthorized') { forgetSnapshot(); }
         if (manual) toast(errorText(err));
       } else {
         state.error = null;
@@ -1027,6 +1039,21 @@
       }
       render();
     });
+  }
+
+  function forgetSnapshot() {
+    state.snap = null;
+    try { window.localStorage.removeItem(LS_SNAPSHOT); } catch (e) { /* egal */ }
+  }
+
+  function logout() {
+    if (!window.confirm('Zugangsdaten und gespeicherte Daten auf diesem Gerät löschen?')) return;
+    forgetSnapshot();
+    try { window.localStorage.removeItem(LS_CONFIG); } catch (e) { /* egal */ }
+    state.error = null;
+    state.modal = null;
+    renderModal();
+    render();
   }
 
   function findTodo(id) {
@@ -1244,6 +1271,7 @@
     else if (act === 'postpone') postponeTodo(id);
     else if (act === 'overdue-today') overdueToToday();
     else if (act === 'delete') deleteTodo(id);
+    else if (act === 'logout') logout();
     else if (act === 'edit-delete') {
       var editId = state.editForm && state.editForm.id;
       if (editId && deleteTodo(editId)) closeModal();
@@ -1289,8 +1317,11 @@
   function saveSettings(form) {
     var url = form.url.value.replace(/^\s+|\s+$/g, '');
     var key = form.key.value.replace(/^\s+|\s+$/g, '');
+    var old = lsGet(LS_CONFIG);
+    if (!key && old && old.key) key = old.key; // leer = gespeicherten Schlüssel behalten
     var msg = document.getElementById('settings-msg');
-    if (!/^https:\/\//.test(url) && url !== '/api') { msg.innerHTML = 'Die URL muss mit https:// beginnen.'; return; }
+    if (!validApiUrl(url)) { msg.innerHTML = 'Bitte die Web-App-URL aus Apps Script einfügen: https://script.google.com/macros/s/…/exec'; return; }
+    if (key.length < MIN_KEY_LENGTH && url !== '/api') { msg.innerHTML = 'Der Geräte-Schlüssel ist zu kurz.'; return; }
     msg.innerHTML = 'Teste Verbindung …';
     api('dashboard', {}, function (err, data) {
       if (err) { msg.innerHTML = esc(errorText(err)); return; }
@@ -1328,6 +1359,8 @@
   // ---------------------------------------------------------------- Start
 
   function boot() {
+    // Nicht in fremden Seiten einbetten lassen (Schutz vor untergeschobenen Klicks).
+    if (window.top !== window.self) { document.body.innerHTML = ''; return; }
     var app = document.getElementById('app');
     var modal = document.getElementById('modal-root');
     var targets = [app, modal];
@@ -1355,7 +1388,7 @@
     weatherInfo: weatherInfo, esc: esc, VERSION: VERSION,
     findDate: findDate, analyzeInbox: analyzeInbox, todoTitleFor: todoTitleFor, relTime: relTime,
     buildMatchers: buildMatchers, eventPeople: eventPeople, stripNames: stripNames, statusFor: statusFor,
-    dutyFor: dutyFor, peopleDay: peopleDay
+    dutyFor: dutyFor, peopleDay: peopleDay, validApiUrl: validApiUrl, safeMailLink: safeMailLink
   };
 
   if (!window.HM_NO_BOOT) {
