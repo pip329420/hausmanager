@@ -168,6 +168,35 @@ h1, h2 { margin: 0; font-weight: 400; }
 .group-title { font-weight: 700; font-size: 14px; letter-spacing: .1em; text-transform: uppercase; color: #6b5a4e; margin-bottom: 4px; }
 .group-title span { color: #a8988a; margin-left: 4px; }
 .group-title.overdue { color: #b13d2e; }
+.group-title .group-btn { float: right; font-size: 13px; letter-spacing: 0; text-transform: none; font-weight: 600; color: #b13d2e; background: #fbe0db; border-radius: 14px; padding: 4px 12px; margin-top: -3px; }
+.postpone { display: -webkit-inline-flex; display: inline-flex; -webkit-align-items: center; align-items: center; -webkit-flex-shrink: 0; flex-shrink: 0; height: 32px; padding: 0 6px 0 12px; margin-left: 8px; border-radius: 16px; font-size: 13px; font-weight: 600; color: #6b5a4e; background: rgba(43,29,34,.07); white-space: nowrap; }
+.postpone .ic { width: 16px; height: 16px; stroke-width: 2.2; }
+.pill.big.ghost-danger { margin-top: 10px; background: transparent; color: #b13d2e; border: 1px solid rgba(177,61,46,.3); }
+
+/* ---------- Wer macht was ---------- */
+@media (min-width: 801px) {
+  .status-text .headline, .status-text .subline { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .status.has-people .status-actions { display: none; }
+}
+@media (min-width: 801px) and (max-width: 1100px) {
+  .status-text .headline { font-size: 27px; }
+  .status-text .subline { font-size: 16px; }
+}
+.people { padding-left: 16px; min-width: 0; -webkit-flex-shrink: 1; flex-shrink: 1; max-width: 66%; }
+.people .eyebrow { text-align: right; }
+.people-row { display: -webkit-flex; display: flex; -webkit-flex-wrap: wrap; flex-wrap: wrap; -webkit-justify-content: flex-end; justify-content: flex-end; margin-top: 8px; }
+.person-pill { display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; min-width: 0; max-width: 100%; padding: 6px 16px 6px 6px; margin: 0 0 8px 10px; border-radius: 34px; }
+.person-pill .avatar { width: 42px; height: 42px; line-height: 36px; font-size: 17px; margin-right: 10px; -webkit-flex-shrink: 0; flex-shrink: 0; }
+.person-body { min-width: 0; }
+.person-top { display: -webkit-flex; display: flex; -webkit-flex-wrap: wrap; flex-wrap: wrap; -webkit-align-items: center; align-items: center; }
+.person-top b { font-size: 17px; font-weight: 600; margin-right: 8px; }
+.status-chip { display: -webkit-inline-flex; display: inline-flex; -webkit-align-items: center; align-items: center; height: 24px; padding: 0 10px 0 7px; margin: 2px 6px 2px 0; border-radius: 12px; font-size: 13px; font-weight: 600; background: #fbf6ec; color: #2b1d22; white-space: nowrap; }
+.status-chip .ic { width: 15px; height: 15px; margin-right: 4px; }
+.status-chip.duty { background: #F9C846; color: #4a3500; }
+.person-sub { margin-top: 2px; max-width: 230px; font-size: 14px; color: rgba(255,255,255,.8); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.person-sub b { color: #fff; font-weight: 600; margin-right: 3px; }
+.more-count { color: rgba(255,255,255,.6); margin-left: 4px; }
+.pdot { display: inline-block; width: 9px; height: 9px; border-radius: 5px; margin-right: 6px; position: relative; top: -1px; }
 .import-btn { margin-top: 14px; width: 100%; -webkit-justify-content: center; justify-content: center; }
 
 .add-form .form-label { font-size: 13px; font-weight: 600; color: #8a7769; margin: 14px 0 8px; letter-spacing: .06em; text-transform: uppercase; }
@@ -278,6 +307,10 @@ a.pill { text-decoration: none; color: inherit; }
   .cal-cell { width: 100%; }
   .inbox-item { width: calc(100% - 18px); }
   .status { display: block; }
+  .people { padding: 14px 0 0; max-width: none; }
+  .people .eyebrow { text-align: left; }
+  .people-row { -webkit-justify-content: flex-start; justify-content: flex-start; }
+  .person-pill { margin: 0 10px 8px 0; }
   .status-actions { padding: 14px 0 0; }
   .status-actions .pill { margin: 0 10px 0 0; }
 }

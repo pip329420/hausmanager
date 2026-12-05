@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.2.0';
+  var VERSION = '0.3.0';
   var REFRESH_MS = 5 * 60 * 1000;
   var LS_CONFIG = 'hm.config';
   var LS_SNAPSHOT = 'hm.snapshot';
@@ -135,6 +135,108 @@
   }
 
   function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+
+  // ---------------------------------------------------------------- Wer macht was (rein, testbar)
+
+  var WORD = 'a-zäöüß0-9';
+
+  function reEscape(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+
+  /** Ein Suchmuster pro Person aus Name und Kürzeln; nur ganze Wörter ("Philippa" ist nicht "Philipp"). */
+  function buildMatchers(memberList, aliases) {
+    var out = [];
+    aliases = aliases || {};
+    for (var i = 0; i < memberList.length; i++) {
+      var name = memberList[i];
+      var words = [name].concat(aliases[name] || []);
+      var parts = [];
+      for (var j = 0; j < words.length; j++) if (words[j]) parts.push(reEscape(words[j].toLowerCase()));
+      out.push({ name: name, re: new RegExp('(^|[^' + WORD + '])(' + parts.join('|') + ')(?![' + WORD + '])') });
+    }
+    return out;
+  }
+
+  /** Namen der Personen, die im Titel oder in der Notiz eines Termins vorkommen. */
+  function eventPeople(e, matchers) {
+    if (e.kind === 'holiday') return [];
+    var text = ((e.title || '') + '\n' + (e.note || '')).toLowerCase();
+    var out = [];
+    for (var i = 0; i < matchers.length; i++) if (matchers[i].re.test(text)) out.push(matchers[i].name);
+    return out;
+  }
+
+  /** Titel ohne die Namen der Personen ("Philipp Büro" -> "Büro", "Philipp & Lau: Elternabend" -> "Elternabend"). */
+  function stripNames(title, matchers) {
+    var t = String(title || '');
+    for (var i = 0; i < matchers.length; i++) {
+      var re = new RegExp(matchers[i].re.source, 'gi');
+      t = t.replace(re, '$1');
+    }
+    t = t.replace(/^[\s:,\-–·&+]+|[\s:,\-–·&+]+$/g, '').replace(/\s{2,}/g, ' ');
+    if (/^(und|and)\s/i.test(t)) t = t.replace(/^(und|and)\s+/i, '');
+    return t || String(title || '');
+  }
+
+  var STATUS_RULES = [
+    [/home\s*-?\s*office|(^|[^a-zäöüß])ho(?![a-zäöüß])|mobil(es)?\s+arbeiten/, 'Homeoffice', 'home'],
+    [/büro|office/, 'Büro', 'briefcase'],
+    [/urlaub|ferien|elternzeit|(^|[^a-zäöüß])frei(?![a-zäöüß])/, 'Frei', 'sun'],
+    [/krank/, 'Krank', 'health'],
+    [/dienstreise|geschäftsreise|unterwegs|(^|[^a-zäöüß])reise(?![a-zäöüß])/, 'Unterwegs', 'car']
+  ];
+
+  /** Ganztägiger Eintrag -> Status {label, icon}. */
+  function statusFor(text) {
+    var t = String(text || '').toLowerCase();
+    for (var i = 0; i < STATUS_RULES.length; i++) {
+      if (STATUS_RULES[i][0].test(t)) return { label: STATUS_RULES[i][1], icon: STATUS_RULES[i][2] };
+    }
+    return { label: text, icon: 'calendar' };
+  }
+
+  /** "bring" (bringt/bringen), "pick" (holt/abholen) oder "". "Abholung Paket" zählt nicht. */
+  function dutyFor(title) {
+    var t = String(title || '').toLowerCase();
+    if (/bringen|(^|[^a-zäöüß])bringt(?![a-zäöüß])/.test(t)) return 'bring';
+    if (/abholen|(^|[^a-zäöüß])holt(?![a-zäöüß])/.test(t)) return 'pick';
+    return '';
+  }
+
+  /**
+   * Pro Person: Status (ganztägig), Termine mit Uhrzeit und Bring-/Abholdienste für einen Tag.
+   * @return [{name, status:[{label,icon}], items:[{time,title,start,end}], duties:[{kind,time}]}]
+   */
+  function peopleDay(events, memberList, aliases, key) {
+    var matchers = buildMatchers(memberList, aliases);
+    var byName = {};
+    var out = [];
+    for (var i = 0; i < memberList.length; i++) {
+      byName[memberList[i]] = { name: memberList[i], status: [], items: [], duties: [] };
+      out.push(byName[memberList[i]]);
+    }
+    var list = eventsOn(events, key);
+    for (var j = 0; j < list.length; j++) {
+      var e = list[j];
+      var names = eventPeople(e, matchers);
+      if (!names.length) continue;
+      var title = stripNames(e.title, matchers);
+      var duty = dutyFor(e.title);
+      var allDay = isAllDayOn(e, key);
+      for (var k = 0; k < names.length; k++) {
+        var p = byName[names[k]];
+        if (duty) p.duties.push({ kind: duty, time: allDay ? '' : eventTimeLabel(e, key) });
+        if (allDay) {
+          var st = statusFor(title);
+          var dup = false;
+          for (var x = 0; x < p.status.length; x++) if (p.status[x].label === st.label) dup = true;
+          if (!dup && !duty) p.status.push(st);
+        } else if (!duty) {
+          p.items.push({ time: eventTimeLabel(e, key), title: title, start: e.start, end: e.end });
+        }
+      }
+    }
+    return out;
+  }
 
   // ---------------------------------------------------------------- Regeln für den Eingang (rein, testbar)
 
@@ -277,7 +379,12 @@
     kita: '<circle cx="12" cy="12" r="8.5"/><path d="M8.5 14a4 4 0 0 0 7 0"/><path d="M9.5 10h.01M14.5 10h.01"/>',
     health: '<path d="M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7a4.3 4.3 0 0 1 7.5 2.8C19.5 15.4 12 20 12 20z"/><path d="M7 12h2.5l1.5-2.5 2 5 1.5-2.5H17"/>',
     bell: '<path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>',
-    external: '<path d="M14 4.5h5.5V10M19.5 4.5L11 13"/><path d="M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/>'
+    external: '<path d="M14 4.5h5.5V10M19.5 4.5L11 13"/><path d="M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/>',
+    briefcase: '<rect x="3.5" y="7" width="17" height="12.5" rx="2.5"/><path d="M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7M3.5 12.5h17"/>',
+    car: '<path d="M5 16.5V12l1.8-4.2A1.5 1.5 0 0 1 8.2 7h7.6a1.5 1.5 0 0 1 1.4.8L19 12v4.5"/><path d="M4 12h16v4.5H4z"/><path d="M7 19v-2.5M17 19v-2.5"/>',
+    bring: '<path d="M4 12h15M13 6l6 6-6 6"/>',
+    pick: '<path d="M20 12H5M11 6l-6 6 6 6"/>',
+    arrowNext: '<path d="M9 6l6 6-6 6"/>'
   };
 
   function icon(name, cls) {
@@ -351,12 +458,24 @@
     loading: false,
     error: null,
     form: { title: '', who: '', due: '' },
+    editForm: null, // {id, title, who, due} während der Bearbeiten-Dialog offen ist
     pendingRender: false
   };
   var bootDay = dayKey(new Date());
+  var PEOPLE_SWITCH_HOUR = 19; // ab dann zeigt "Wer macht was" den nächsten Tag
 
   function todayKey() { return dayKey(new Date()); }
   function members() { return (state.snap && state.snap.members) || []; }
+  function aliases() { return (state.snap && state.snap.aliases) || {}; }
+  function matchers() { return buildMatchers(members(), aliases()); }
+
+  /** Farbpunkte der Personen, die zu einem Termin gehören. */
+  function personDots(e, ms) {
+    var names = eventPeople(e, ms);
+    var h = '';
+    for (var i = 0; i < names.length; i++) h += '<i class="pdot" style="background:' + memberColor(names[i]) + '" title="' + esc(names[i]) + '"></i>';
+    return h;
+  }
   function inboxItems() { return (state.snap && state.snap.inbox) || []; }
   function memberColor(name) {
     var m = members();
@@ -440,17 +559,59 @@
     }
     if (holiday) sub = esc(holiday.title) + (sub ? ' · ' + sub : '');
 
-    var h = '<section class="status">';
+    var people = peopleHtml(now);
+    // Mit "Wer macht was" stehen die Knöpfe auf dem iPad nicht hier (Eingang oben, Stift unten rechts), am Handy darunter.
+    var h = '<section class="status' + (people ? ' has-people' : '') + '">';
     h += '<div class="status-text"><div class="eyebrow light">ÜBERBLICK</div>';
     h += '<h1 class="headline">' + esc(headline) + '</h1>';
     if (sub) h += '<div class="subline">' + sub + '</div>';
     h += '</div>';
+    h += people;
     h += '<div class="status-actions">';
     var nInbox = inboxItems().length;
     if (nInbox) h += '<button class="pill glass" data-act="view" data-view="inbox"><span class="dot-blue"></span>' + plural(nInbox, 'Nachricht', 'Nachrichten') + '</button>';
     else h += '<button class="pill glass" data-act="refresh">' + icon('refresh') + 'Aktualisieren</button>';
     h += '<button class="pill solid" data-act="modal" data-modal="add">' + icon('plus') + 'To-do</button>';
     h += '</div></section>';
+    return h;
+  }
+
+  function peopleHtml(now) {
+    var m = members();
+    if (!m.length) return '';
+    var today = dayKey(now);
+    var evening = now.getHours() >= PEOPLE_SWITCH_HOUR;
+    var key = evening ? addDaysKey(today, 1) : today;
+    var people = peopleDay(state.snap.events, m, aliases(), key);
+    var nowMs = now.getTime();
+
+    var h = '<div class="people"><div class="eyebrow light">WER MACHT WAS · ' + (evening ? 'MORGEN' : 'HEUTE') + '</div><div class="people-row">';
+    for (var i = 0; i < people.length; i++) {
+      var p = people[i];
+      var chips = '';
+      for (var s = 0; s < p.status.length; s++) {
+        chips += '<span class="status-chip">' + icon(p.status[s].icon) + esc(p.status[s].label) + '</span>';
+      }
+      for (var d = 0; d < p.duties.length; d++) {
+        var du = p.duties[d];
+        chips += '<span class="status-chip duty">' + icon(du.kind) + (du.kind === 'bring' ? 'bringt' : 'holt ab') + (du.time ? ' ' + esc(du.time) : '') + '</span>';
+      }
+      // Termine, die noch nicht vorbei sind (abends: alle von morgen)
+      var upcoming = [];
+      for (var k = 0; k < p.items.length; k++) if (evening || !p.items[k].end || p.items[k].end > nowMs) upcoming.push(p.items[k]);
+      var sub;
+      if (upcoming.length) {
+        sub = '<b>' + esc(upcoming[0].time) + '</b> ' + esc(upcoming[0].title) + (upcoming.length > 1 ? ' <span class="more-count">+' + (upcoming.length - 1) + '</span>' : '');
+      } else if (p.items.length) {
+        sub = 'Termine erledigt';
+      } else {
+        sub = chips ? '' : 'nichts eingetragen';
+      }
+      h += '<div class="person-pill glass" data-act="view" data-view="calendar">' + avatar(p.name) +
+        '<div class="person-body"><div class="person-top"><b>' + esc(p.name) + '</b>' + chips + '</div>' +
+        (sub ? '<div class="person-sub">' + sub + '</div>' : '') + '</div></div>';
+    }
+    h += '</div></div>';
     return h;
   }
 
@@ -486,10 +647,11 @@
     } else {
       h += '<ul class="agenda">';
       var max = 4;
+      var ms = matchers();
       for (var i = 0; i < list.length && i < max; i++) {
         var e = list[i];
         var past = !e.allDay && e.end <= now.getTime();
-        h += '<li class="' + (past ? 'past' : '') + (e.kind === 'holiday' ? ' holiday' : '') + '"><span class="time">' + esc(eventTimeLabel(e, today)) + '</span><span class="title">' + esc(e.title) + '</span></li>';
+        h += '<li class="' + (past ? 'past' : '') + (e.kind === 'holiday' ? ' holiday' : '') + '"><span class="time">' + esc(eventTimeLabel(e, today)) + '</span><span class="title">' + personDots(e, ms) + esc(e.title) + '</span></li>';
       }
       h += '</ul>';
       if (list.length > max) h += '<div class="muted more">+ ' + (list.length - max) + ' weitere</div>';
@@ -535,6 +697,9 @@
     if (t.who) meta += '<span class="chip who"><i style="background:' + memberColor(t.who) + '"></i>' + esc(t.who) + '</span>';
     if (meta) h += '<div class="todo-meta">' + meta + '</div>';
     h += '</div>';
+    if (!t.done && (b === 'overdue' || b === 'today')) {
+      h += '<button class="postpone" data-act="postpone" data-id="' + esc(t.id) + '" aria-label="Auf morgen verschieben">Morgen' + icon('arrowNext') + '</button>';
+    }
     if (opts.deletable) h += '<button class="icon-btn" data-act="delete" data-id="' + esc(t.id) + '" aria-label="Löschen">' + icon('trash') + '</button>';
     h += '</li>';
     return h;
@@ -554,7 +719,7 @@
     } else {
       h += '<ul class="todo-list compact">';
       var max = window.innerHeight < 900 ? 5 : 7;
-      for (var i = 0; i < open.length && i < max; i++) h += todoRow(open[i], today, {});
+      for (var i = 0; i < open.length && i < max; i++) h += todoRow(open[i], today, { editable: true });
       h += '</ul>';
       if (open.length > max) h += '<button class="mini-link block" data-act="view" data-view="todos">+ ' + (open.length - max) + ' weitere anzeigen</button>';
     }
@@ -575,6 +740,7 @@
     var today = dayKey(now);
     var h = '<section class="page-head"><div><div class="eyebrow light">KALENDER</div><h1 class="headline">Die nächsten 14 Tage</h1></div></section>';
     h += '<div class="cal-grid">';
+    var ms = matchers();
     for (var i = 0; i < 14; i++) {
       var key = addDaysKey(today, i);
       var d = parseKey(key);
@@ -588,7 +754,7 @@
         h += '<ul class="agenda">';
         for (var j = 0; j < list.length; j++) {
           var e = list[j];
-          h += '<li class="' + (e.kind === 'holiday' ? 'holiday' : '') + '"><span class="time">' + esc(eventTimeLabel(e, key)) + '</span><span class="title">' + esc(e.title);
+          h += '<li class="' + (e.kind === 'holiday' ? 'holiday' : '') + '"><span class="time">' + esc(eventTimeLabel(e, key)) + '</span><span class="title">' + personDots(e, ms) + esc(e.title);
           if (e.location) h += '<small>' + icon('pin') + esc(e.location) + '</small>';
           if (e.note) h += '<small>' + esc(e.note) + '</small>';
           h += '</span></li>';
@@ -601,10 +767,12 @@
     return h;
   }
 
-  function addFormHtml(today, inModal) {
-    var f = state.form;
+  /** Formular für neue und bestehende To-dos; f = state.form oder state.editForm. */
+  function addFormHtml(today, inModal, f) {
+    f = f || state.form;
+    var editing = !!f.id;
     var m = members();
-    var h = '<form class="add-form" data-form="add" autocomplete="off">';
+    var h = '<form class="add-form" data-form="' + (editing ? 'edit' : 'add') + '" autocomplete="off">';
     if (inModal && f.inboxId) h += '<div class="from-inbox">' + icon('inbox') + 'Aus dem Eingang – wird dort als erledigt markiert</div>';
     h += '<input class="text-input" data-field="title" maxlength="300" placeholder="Was ist zu tun?" value="' + esc(f.title) + '"' + (inModal ? ' autofocus' : '') + '>';
     h += '<div class="form-label">Für wen</div><div class="pill-row">';
@@ -621,7 +789,13 @@
       h += '<button type="button" class="pill small' + (on ? ' active' : '') + '" data-act="form-due" data-val="' + opts[j][0] + '">' + opts[j][1] + '</button>';
     }
     h += '<input type="date" class="date-input' + (!matched ? ' active' : '') + '" data-field="due" value="' + esc(matched ? '' : f.due) + '" aria-label="Datum wählen">';
-    h += '</div><button type="submit" class="pill solid big">' + icon('plus') + 'Hinzufügen</button>';
+    h += '</div>';
+    if (editing) {
+      h += '<button type="submit" class="pill solid big">' + icon('check') + 'Speichern</button>';
+      h += '<button type="button" class="pill big ghost-danger" data-act="edit-delete">' + icon('trash') + 'Löschen</button>';
+    } else {
+      h += '<button type="submit" class="pill solid big">' + icon('plus') + 'Hinzufügen</button>';
+    }
     h += '</form>';
     return h;
   }
@@ -653,7 +827,8 @@
       var list = g[groups[k][0]];
       if (!list.length) continue;
       any = true;
-      h += '<div class="card cream todo-group"><div class="group-title ' + groups[k][0] + '">' + groups[k][1] + ' <span>' + list.length + '</span></div><ul class="todo-list">';
+      h += '<div class="card cream todo-group"><div class="group-title ' + groups[k][0] + '">' + groups[k][1] + ' <span>' + list.length + '</span>' +
+        (groups[k][0] === 'overdue' ? '<button class="group-btn" data-act="overdue-today">Alle auf heute</button>' : '') + '</div><ul class="todo-list">';
       for (var x = 0; x < list.length; x++) h += todoRow(list[x], today, { editable: true, deletable: true });
       h += '</ul></div>';
     }
@@ -794,7 +969,8 @@
     if (!state.modal) { root.innerHTML = ''; return; }
     var today = todayKey();
     var title = '', body = '';
-    if (state.modal === 'add') { title = 'Neues To-do'; body = addFormHtml(today, true); }
+    if (state.modal === 'add') { title = 'Neues To-do'; body = addFormHtml(today, true, state.form); }
+    if (state.modal === 'edit' && state.editForm) { title = 'To-do bearbeiten'; body = addFormHtml(today, true, state.editForm); }
     if (state.modal === 'settings') {
       title = 'Einstellungen';
       body = settingsFields() + '<p class="muted small">Version ' + VERSION + (state.snap ? ' · Stand ' + hhmm(state.snap.generated) : '') + '</p>';
@@ -809,7 +985,7 @@
       '<div class="modal-head"><h2>' + esc(title) + '</h2><button class="icon-btn" data-act="close-modal" aria-label="Schließen">' + icon('close') + '</button></div>' +
       body + '</div>';
     var first = root.querySelector('input,textarea');
-    if (first && state.modal !== 'settings') { try { first.focus(); } catch (e) { /* iOS fokussiert nur nach Tipp */ } }
+    if (first && state.modal !== 'settings' && state.modal !== 'edit') { try { first.focus(); } catch (e) { /* iOS fokussiert nur nach Tipp */ } }
   }
 
   function tick() {
@@ -907,30 +1083,89 @@
     });
   }
 
-  function editTodo(id) {
+  /** Ändert Felder eines To-dos sofort lokal und dann auf dem Server; bei Fehler zurück. */
+  function patchTodo(id, fields) {
     var f = findTodo(id);
-    if (!f || id.indexOf('tmp-') === 0) return;
-    var title = window.prompt('To-do ändern', f.todo.title);
-    if (title === null) return;
-    title = title.replace(/^\s+|\s+$/g, '');
-    if (!title || title === f.todo.title) return;
-    var old = f.todo.title;
-    f.todo.title = title;
+    if (!f || id.indexOf('tmp-') === 0) return false;
+    var before = {};
+    var payload = { id: id };
+    for (var k in fields) {
+      if (!fields.hasOwnProperty(k)) continue;
+      before[k] = f.todo[k];
+      f.todo[k] = fields[k];
+      payload[k] = fields[k];
+    }
     saveSnap();
-    api('todo_update', { id: id, title: title }, function (err) {
-      if (err) { var cur = findTodo(id); if (cur) cur.todo.title = old; saveSnap(); toast(errorText(err)); }
+    api('todo_update', payload, function (err, t) {
+      var cur = findTodo(id);
+      if (err) {
+        if (cur) { for (var b in before) if (before.hasOwnProperty(b)) cur.todo[b] = before[b]; saveSnap(); }
+        toast(errorText(err));
+      } else if (cur && t) {
+        state.snap.todos[cur.index] = t;
+        saveSnap();
+      }
     });
+    return true;
   }
 
+  function openEdit(id) {
+    var f = findTodo(id);
+    if (!f) return;
+    if (id.indexOf('tmp-') === 0) { toast('Wird noch gespeichert …'); return; }
+    state.editForm = { id: id, title: f.todo.title, who: f.todo.who || '', due: f.todo.due || '' };
+    state.modal = 'edit';
+    renderModal();
+  }
+
+  function saveEdit() {
+    var e = state.editForm;
+    if (!e) return;
+    var title = (e.title || '').replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '');
+    if (!title) { toast(errorText('title_missing')); return; }
+    var f = findTodo(e.id);
+    closeModal();
+    if (!f) { toast(errorText('not_found')); return; }
+    var fields = {};
+    if (title !== f.todo.title) fields.title = title;
+    if (e.who !== (f.todo.who || '')) fields.who = e.who;
+    if (e.due !== (f.todo.due || '')) fields.due = e.due;
+    for (var k in fields) if (fields.hasOwnProperty(k)) { patchTodo(e.id, fields); return; }
+  }
+
+  function postponeTodo(id) {
+    var tomorrow = addDaysKey(todayKey(), 1);
+    if (patchTodo(id, { due: tomorrow })) toast('Auf morgen verschoben');
+  }
+
+  function overdueToToday() {
+    var today = todayKey();
+    var g = groupTodos(state.snap.todos, today, state.who);
+    if (!g.overdue.length) return;
+    if (!window.confirm(plural(g.overdue.length, 'überfälliges To-do', 'überfällige To-dos') + ' auf heute legen?')) return;
+    for (var i = 0; i < g.overdue.length; i++) patchTodo(g.overdue[i].id, { due: today });
+  }
+
+  /** Fragt nach und löscht; true, wenn gelöscht wurde. */
   function deleteTodo(id) {
     var f = findTodo(id);
-    if (!f || id.indexOf('tmp-') === 0) return;
-    if (!window.confirm('„' + f.todo.title + '“ löschen?')) return;
+    if (!f || id.indexOf('tmp-') === 0) return false;
+    if (!window.confirm('„' + f.todo.title + '“ löschen?')) return false;
     state.snap.todos.splice(f.index, 1);
     saveSnap();
     api('todo_delete', { id: id }, function (err) {
       if (err) { toast(errorText(err)); load(false); }
     });
+    return true;
+  }
+
+  function closeModal() {
+    if (state.form.inboxId) state.form = { title: '', who: '', due: '' };
+    state.editForm = null;
+    state.modal = null;
+    blurActive();
+    renderModal();
+    if (state.pendingRender) render();
   }
 
   function removeInboxLocal(id) {
@@ -992,10 +1227,7 @@
     else if (act === 'who') { state.who = t.getAttribute('data-who'); state.view = 'todos'; render(); }
     else if (act === 'refresh') load(true);
     else if (act === 'modal') { state.modal = t.getAttribute('data-modal'); renderModal(); }
-    else if (act === 'close-modal') {
-      if (state.form.inboxId) state.form = { title: '', who: '', due: '' };
-      state.modal = null; renderModal(); if (state.pendingRender) render();
-    }
+    else if (act === 'close-modal') closeModal();
     else if (act === 'inbox-todo') inboxToTodo(id);
     else if (act === 'inbox-done') inboxDone([id]);
     else if (act === 'inbox-filter') { state.inboxFilter = t.getAttribute('data-val'); render(); }
@@ -1008,25 +1240,39 @@
       if (ids.length && window.confirm(plural(ids.length, 'Nachricht', 'Nachrichten') + ' als erledigt markieren?')) inboxDone(ids);
     }
     else if (act === 'toggle') toggleTodo(id);
-    else if (act === 'edit') editTodo(id);
+    else if (act === 'edit') openEdit(id);
+    else if (act === 'postpone') postponeTodo(id);
+    else if (act === 'overdue-today') overdueToToday();
     else if (act === 'delete') deleteTodo(id);
-    else if (act === 'form-who' || act === 'form-due') {
-      syncFormFromDom(closest(t, 'data-form', ev.currentTarget));
-      state.form[act === 'form-who' ? 'who' : 'due'] = t.getAttribute('data-val');
-      if (state.modal === 'add') renderModal(); else render();
+    else if (act === 'edit-delete') {
+      var editId = state.editForm && state.editForm.id;
+      if (editId && deleteTodo(editId)) closeModal();
     }
+    else if (act === 'form-who' || act === 'form-due') {
+      var formEl = closest(t, 'data-form', ev.currentTarget);
+      syncFormFromDom(formEl);
+      formFor(formEl)[act === 'form-who' ? 'who' : 'due'] = t.getAttribute('data-val');
+      if (state.modal && document.getElementById('modal-root').contains(t)) renderModal(); else render();
+    }
+  }
+
+  /** Zustand des Formulars, zu dem ein Element gehört (Bearbeiten-Dialog oder Neu-Formular). */
+  function formFor(el) {
+    var form = el && closest(el, 'data-form', document.body);
+    if (form && form.getAttribute('data-form') === 'edit' && state.editForm) return state.editForm;
+    return state.form;
   }
 
   function syncFormFromDom(form) {
     if (!form) return;
     var title = form.querySelector('[data-field="title"]');
-    if (title) state.form.title = title.value;
+    if (title) formFor(form).title = title.value;
   }
 
   function onInput(ev) {
     var field = ev.target.getAttribute && ev.target.getAttribute('data-field');
-    if (field === 'title') state.form.title = ev.target.value;
-    if (field === 'due' && ev.target.value) state.form.due = ev.target.value;
+    if (field === 'title') formFor(ev.target).title = ev.target.value;
+    if (field === 'due' && ev.target.value) formFor(ev.target).due = ev.target.value;
   }
 
   function onSubmit(ev) {
@@ -1035,6 +1281,7 @@
     if (!kind) return;
     ev.preventDefault();
     if (kind === 'add') { syncFormFromDom(form); addTodo(); }
+    if (kind === 'edit') { syncFormFromDom(form); saveEdit(); }
     if (kind === 'settings') saveSettings(form);
     if (kind === 'import') importText(form);
   }
@@ -1106,7 +1353,9 @@
     relDay: relDay, nextWeekday: nextWeekday, eventsOn: eventsOn, eventTimeLabel: eventTimeLabel,
     nextTimedEvent: nextTimedEvent, todoBucket: todoBucket, groupTodos: groupTodos,
     weatherInfo: weatherInfo, esc: esc, VERSION: VERSION,
-    findDate: findDate, analyzeInbox: analyzeInbox, todoTitleFor: todoTitleFor, relTime: relTime
+    findDate: findDate, analyzeInbox: analyzeInbox, todoTitleFor: todoTitleFor, relTime: relTime,
+    buildMatchers: buildMatchers, eventPeople: eventPeople, stripNames: stripNames, statusFor: statusFor,
+    dutyFor: dutyFor, peopleDay: peopleDay
   };
 
   if (!window.HM_NO_BOOT) {

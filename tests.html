@@ -93,6 +93,52 @@
   eq('relTime Minuten', H.relTime(rx - 5 * 60000, rx), 'vor 5 Min.');
   eq('relTime gestern', H.relTime(new Date(2026, 11, 1, 18, 30).getTime(), rx), 'gestern 18:30');
 
+  // Wer macht was
+  var mem = ['Philipp', 'Laura'];
+  var ali = { Laura: ['Lau', 'Mama'] };
+  var ms = H.buildMatchers(mem, ali);
+  function ev(title, opt) {
+    opt = opt || {};
+    var e = { id: title, title: title, note: opt.note || '', kind: opt.kind || 'family', startDate: opt.from || '2026-12-02', endDate: opt.to || opt.from || '2026-12-02' };
+    if (opt.h != null) { e.allDay = false; e.start = new Date(2026, 11, 2, opt.h, 0).getTime(); e.end = e.start + 36e5; }
+    else e.allDay = true;
+    return e;
+  }
+  eq('Name im Titel', H.eventPeople(ev('Philipp Büro'), ms), ['Philipp']);
+  eq('Name am Ende', H.eventPeople(ev('Zahnarzt Philipp'), ms), ['Philipp']);
+  eq('Wortgrenze: Philippa ist nicht Philipp', H.eventPeople(ev('Philippa Geburtstag'), ms), []);
+  eq('Kürzel', H.eventPeople(ev('Mama bringt'), ms), ['Laura']);
+  eq('Kürzel Groß/klein', H.eventPeople(ev('LAU Homeoffice'), ms), ['Laura']);
+  eq('Kürzel nicht als Wortteil ("Laufen")', H.eventPeople(ev('Laufen gehen'), ms), []);
+  eq('Name nur in der Notiz', H.eventPeople(ev('BV in Wolfsburg', { note: 'Philipp braucht Auto' }), ms), ['Philipp']);
+  eq('Beide Personen', H.eventPeople(ev('Philipp & Lau: Elternabend'), ms), ['Philipp', 'Laura']);
+  eq('Feiertag gehört niemandem', H.eventPeople(ev('Philipp-Tag', { kind: 'holiday' }), ms), []);
+  eq('Name entfernen vorne', H.stripNames('Philipp Büro', ms), 'Büro');
+  eq('Name entfernen hinten', H.stripNames('Zahnarzt Philipp', ms), 'Zahnarzt');
+  eq('Namen entfernen mit &', H.stripNames('Philipp & Lau: Elternabend', ms), 'Elternabend');
+  eq('Nur Name bleibt erhalten', H.stripNames('Philipp', ms), 'Philipp');
+  eq('Status Büro', H.statusFor('Büro').label, 'Büro');
+  eq('Status Homeoffice vor Büro', H.statusFor('Home Office').label, 'Homeoffice');
+  eq('Status HO', H.statusFor('HO').label, 'Homeoffice');
+  eq('Status Urlaub', H.statusFor('Urlaub Ostsee').label, 'Frei');
+  eq('Status unbekannt = Titel', H.statusFor('BV in Wolfsburg').label, 'BV in Wolfsburg');
+  eq('Dienst bringt', H.dutyFor('Mama bringt'), 'bring');
+  eq('Dienst holt ab', H.dutyFor('Philipp holt Kind ab'), 'pick');
+  eq('Abholung Paket ist kein Dienst', H.dutyFor('Abholung Paket'), '');
+  var pd = H.peopleDay([
+    ev('Philipp Büro'),
+    ev('Lau Urlaub', { from: '2026-12-01', to: '2026-12-04' }),
+    ev('Lau holt ab', { h: 16 }),
+    ev('Philipp Zahnarzt', { h: 9 }),
+    ev('Kinderturnen', { h: 15 }),
+    ev('Philipp Büro', { from: '2026-12-03' })
+  ], mem, ali, '2026-12-02');
+  eq('peopleDay Philipp Status', pd[0].status.map(function (s) { return s.label; }), ['Büro']);
+  eq('peopleDay Philipp Termine', pd[0].items.map(function (i) { return i.time + ' ' + i.title; }), ['09:00 Zahnarzt']);
+  eq('peopleDay Laura mehrtägiger Urlaub', pd[1].status.map(function (s) { return s.label; }), ['Frei']);
+  eq('peopleDay Laura Abholdienst', pd[1].duties, [{ kind: 'pick', time: '16:00' }]);
+  eq('peopleDay Termin ohne Name zählt nicht', pd[0].items.length + pd[1].items.length, 1);
+
   // Sonstiges
   eq('Wetter Regen', H.weatherInfo(63, false).icon, 'rain');
   eq('Wetter klar nachts', H.weatherInfo(0, true).icon, 'moon');
