@@ -139,6 +139,22 @@
   eq('peopleDay Eva Abholdienst', pd[1].duties, [{ kind: 'pick', time: '16:00' }]);
   eq('peopleDay Termin ohne Name zählt nicht', pd[0].items.length + pd[1].items.length, 1);
 
+  // Packliste
+  var packs = [
+    { id: 'p1', title: 'Pässe', who: '', done: false, created: 1, list: 'pack' },
+    { id: 'p2', title: 'Ladekabel', who: '', done: true, created: 2, list: 'pack' },
+    { id: 'p3', title: 'Sonnencreme', who: '', done: false, created: 3, list: 'pack' },
+    { id: 'p4', title: 'Badehose', who: 'Max', done: false, created: 4, list: 'pack' },
+    { id: 'p5', title: 'Fremder', who: 'Oma', done: false, created: 5, list: 'pack' }
+  ];
+  var gpk = H.groupPack(packs, ['Max', 'Eva']);
+  eq('Packliste Gruppen', gpk.map(function (g) { return g.label; }), ['Gemeinsam', 'Max']);
+  eq('Packliste offen vor abgehakt', gpk[0].items.map(function (t) { return t.id; }), ['p1', 'p3', 'p5', 'p2']);
+  eq('Packliste offene Anzahl', gpk[0].open, 3);
+  eq('Packliste leer', H.groupPack([], ['Max']), []);
+  var mixed = H.groupTodos([{ id: 'a', title: 'x', due: '', done: false, created: 1 }].concat(packs), '2026-12-02', '');
+  eq('To-dos ohne Packliste', mixed.nodate.length + mixed.done.length, 1);
+
   // Sicherheit
   eq('API-URL Apps Script', H.validApiUrl('https://script.google.com/macros/s/AKfycbx_Ab-12/exec'), true);
   eq('API-URL fremder Host', H.validApiUrl('https://script.google.com.evil.example/macros/s/x/exec'), false);

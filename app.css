@@ -165,6 +165,12 @@ h1, h2 { margin: 0; font-weight: 400; }
 .todo-form-col { width: 380px; -webkit-flex-shrink: 0; flex-shrink: 0; margin-right: 18px; }
 .todo-list-col { -webkit-flex: 1; flex: 1; min-width: 0; }
 .todo-group { margin-bottom: 16px; }
+/* Packliste */
+.progress { height: 8px; width: 260px; max-width: 70vw; margin-top: 10px; border-radius: 4px; background: rgba(255,255,255,.22); overflow: hidden; }
+.progress i { display: block; height: 100%; border-radius: 4px; background: #F4C84A; }
+.pack-link { display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; margin: 0 0 6px; padding: 6px 12px; border-radius: 16px; background: #fdf0c4; color: #5c4510; font-size: 14px; font-weight: 600; }
+.pack-link .ic { width: 18px; height: 18px; margin-right: 6px; }
+
 .group-title { font-weight: 700; font-size: 14px; letter-spacing: .1em; text-transform: uppercase; color: #6b5a4e; margin-bottom: 4px; }
 .group-title span { color: #a8988a; margin-left: 4px; }
 .group-title.overdue { color: #b13d2e; }

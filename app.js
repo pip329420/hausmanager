@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.3.1';
+  var VERSION = '0.4.0';
   var REFRESH_MS = 5 * 60 * 1000;
   var LS_CONFIG = 'hm.config';
   var LS_SNAPSHOT = 'hm.snapshot';
@@ -111,6 +111,7 @@
     var g = { overdue: [], today: [], later: [], nodate: [], done: [] };
     for (var i = 0; i < todos.length; i++) {
       var t = todos[i];
+      if (t.list) continue; // Packliste gehört nicht zu den To-dos
       if (who && t.who && t.who !== who) continue;
       g[todoBucket(t, today)].push(t);
     }
@@ -124,6 +125,30 @@
   }
 
   /** WMO-Wettercode -> Symbol und Text. */
+  /**
+   * Packliste nach Person: zuerst "Gemeinsam" (ohne Person), dann je Person.
+   * In jeder Gruppe erst die offenen, dann die abgehakten Einträge, jeweils in Eingabe-Reihenfolge.
+   */
+  function groupPack(items, memberList) {
+    var order = [''].concat(memberList);
+    var groups = [];
+    for (var i = 0; i < order.length; i++) groups.push({ who: order[i], label: order[i] || 'Gemeinsam', items: [], open: 0 });
+    for (var j = 0; j < items.length; j++) {
+      var t = items[j];
+      var idx = t.who ? memberList.indexOf(t.who) + 1 : 0;
+      var g = groups[idx > 0 ? idx : 0];
+      g.items.push(t);
+      if (!t.done) g.open++;
+    }
+    var out = [];
+    for (var k = 0; k < groups.length; k++) {
+      if (!groups[k].items.length) continue;
+      groups[k].items.sort(function (a, b) { return a.done !== b.done ? (a.done ? 1 : -1) : a.created - b.created; });
+      out.push(groups[k]);
+    }
+    return out;
+  }
+
   function weatherInfo(code, night) {
     if (code === 0) return { icon: night ? 'moon' : 'sun', text: 'Klar' };
     if (code === 1 || code === 2) return { icon: night ? 'moon' : 'partly', text: code === 1 ? 'Überwiegend klar' : 'Leicht bewölkt' };
@@ -392,7 +417,8 @@
     car: '<path d="M5 16.5V12l1.8-4.2A1.5 1.5 0 0 1 8.2 7h7.6a1.5 1.5 0 0 1 1.4.8L19 12v4.5"/><path d="M4 12h16v4.5H4z"/><path d="M7 19v-2.5M17 19v-2.5"/>',
     bring: '<path d="M4 12h15M13 6l6 6-6 6"/>',
     pick: '<path d="M20 12H5M11 6l-6 6 6 6"/>',
-    arrowNext: '<path d="M9 6l6 6-6 6"/>'
+    arrowNext: '<path d="M9 6l6 6-6 6"/>',
+    suitcase: '<rect x="5.5" y="7" width="13" height="12.5" rx="2.5"/><path d="M9.5 7V4.5h5V7M9.5 10.5v5.5M14.5 10.5v5.5"/><path d="M8.5 21.8h.01M15.5 21.8h.01"/>'
   };
 
   function icon(name, cls) {
@@ -466,6 +492,8 @@
     loading: false,
     error: null,
     form: { title: '', who: '', due: '' },
+    packForm: { title: '', who: '', due: '', list: 'pack' },
+    importList: '', // '' = To-dos, 'pack' = Packliste
     editForm: null, // {id, title, who, due} während der Bearbeiten-Dialog offen ist
     pendingRender: false
   };
@@ -485,6 +513,18 @@
     return h;
   }
   function inboxItems() { return (state.snap && state.snap.inbox) || []; }
+  function packItems() {
+    var all = (state.snap && state.snap.todos) || [];
+    var out = [];
+    for (var i = 0; i < all.length; i++) if (all[i].list === 'pack') out.push(all[i]);
+    return out;
+  }
+  function packOpen() {
+    var p = packItems();
+    var n = 0;
+    for (var i = 0; i < p.length; i++) if (!p[i].done) n++;
+    return n;
+  }
   function memberColor(name) {
     var m = members();
     for (var i = 0; i < m.length; i++) if (m[i] === name) return AVATAR_COLORS[i % AVATAR_COLORS.length];
@@ -702,7 +742,7 @@
     h += '<div class="todo-title">' + esc(t.title) + '</div>';
     var meta = '';
     if (t.due && !t.done) meta += '<span class="chip ' + b + '">' + esc(relDay(t.due, today)) + '</span>';
-    if (t.who) meta += '<span class="chip who"><i style="background:' + memberColor(t.who) + '"></i>' + esc(t.who) + '</span>';
+    if (t.who && t.who !== opts.groupWho) meta += '<span class="chip who"><i style="background:' + memberColor(t.who) + '"></i>' + esc(t.who) + '</span>';
     if (meta) h += '<div class="todo-meta">' + meta + '</div>';
     h += '</div>';
     if (!t.done && (b === 'overdue' || b === 'today')) {
@@ -721,6 +761,8 @@
     var h = '<div class="card cream todo-card">';
     h += '<div class="card-head"><span class="icon-circle green">' + icon('check') + '</span><span class="eyebrow">TO-DOS</span>';
     h += '<button class="mini-link" data-act="view" data-view="todos">Alle</button></div>';
+    var nPack = packOpen();
+    if (nPack) h += '<button class="pack-link" data-act="view" data-view="pack">' + icon('suitcase') + 'Packliste · ' + nPack + ' offen</button>';
     h += '<div class="todo-summary"><span class="big-num">' + open.length + '</span><span class="muted">offen' + (due ? ' · <b class="warn">' + due + ' fällig</b>' : '') + '</span></div>';
     if (!open.length) {
       h += '<div class="empty">Alles erledigt.</div>';
@@ -779,16 +821,30 @@
   function addFormHtml(today, inModal, f) {
     f = f || state.form;
     var editing = !!f.id;
+    var pack = f.list === 'pack';
     var m = members();
-    var h = '<form class="add-form" data-form="' + (editing ? 'edit' : 'add') + '" autocomplete="off">';
+    var h = '<form class="add-form" data-form="' + (editing ? 'edit' : pack ? 'pack' : 'add') + '" autocomplete="off">';
     if (inModal && f.inboxId) h += '<div class="from-inbox">' + icon('inbox') + 'Aus dem Eingang – wird dort als erledigt markiert</div>';
-    h += '<input class="text-input" data-field="title" maxlength="300" placeholder="Was ist zu tun?" value="' + esc(f.title) + '"' + (inModal ? ' autofocus' : '') + '>';
+    h += '<input class="text-input" data-field="title" maxlength="300" placeholder="' + (pack ? 'Was muss mit?' : 'Was ist zu tun?') + '" value="' + esc(f.title) + '"' + (inModal ? ' autofocus' : '') + '>';
     h += '<div class="form-label">Für wen</div><div class="pill-row">';
     h += '<button type="button" class="pill small' + (f.who === '' ? ' active' : '') + '" data-act="form-who" data-val="">Alle</button>';
     for (var i = 0; i < m.length; i++) {
       h += '<button type="button" class="pill small' + (f.who === m[i] ? ' active' : '') + '" data-act="form-who" data-val="' + esc(m[i]) + '">' + esc(m[i]) + '</button>';
     }
-    h += '</div><div class="form-label">Wann</div><div class="pill-row">';
+    h += '</div>';
+    if (!pack) h += dueFieldsHtml(today, f);
+    if (editing) {
+      h += '<button type="submit" class="pill solid big">' + icon('check') + 'Speichern</button>';
+      h += '<button type="button" class="pill big ghost-danger" data-act="edit-delete">' + icon('trash') + 'Löschen</button>';
+    } else {
+      h += '<button type="submit" class="pill solid big">' + icon('plus') + (pack ? 'Auf die Liste' : 'Hinzufügen') + '</button>';
+    }
+    h += '</form>';
+    return h;
+  }
+
+  function dueFieldsHtml(today, f) {
+    var h = '<div class="form-label">Wann</div><div class="pill-row">';
     var opts = [['', 'Ohne Datum'], [today, 'Heute'], [addDaysKey(today, 1), 'Morgen'], [nextWeekday(today, 6), 'Samstag'], [nextWeekday(today, 1), 'Nächster Montag']];
     var matched = false;
     for (var j = 0; j < opts.length; j++) {
@@ -798,13 +854,6 @@
     }
     h += '<input type="date" class="date-input' + (!matched ? ' active' : '') + '" data-field="due" value="' + esc(matched ? '' : f.due) + '" aria-label="Datum wählen">';
     h += '</div>';
-    if (editing) {
-      h += '<button type="submit" class="pill solid big">' + icon('check') + 'Speichern</button>';
-      h += '<button type="button" class="pill big ghost-danger" data-act="edit-delete">' + icon('trash') + 'Löschen</button>';
-    } else {
-      h += '<button type="submit" class="pill solid big">' + icon('plus') + 'Hinzufügen</button>';
-    }
-    h += '</form>';
     return h;
   }
 
@@ -826,7 +875,7 @@
     h += '<div class="card-head"><span class="icon-circle yellow">' + icon('plus') + '</span><span class="eyebrow">NEUES TO-DO</span></div>';
     h += addFormHtml(today, false);
     h += '</div>';
-    h += '<button class="pill glass import-btn" data-act="modal" data-modal="import">' + icon('download') + 'Aus Google Notizen übernehmen</button>';
+    h += '<button class="pill glass import-btn" data-act="modal" data-modal="import" data-list="">' + icon('download') + 'Aus Google Notizen übernehmen</button>';
     h += '</div><div class="todo-list-col">';
 
     var groups = [['overdue', 'Überfällig'], ['today', 'Heute'], ['later', 'Demnächst'], ['nodate', 'Irgendwann'], ['done', 'Erledigt (7 Tage)']];
@@ -841,6 +890,42 @@
       h += '</ul></div>';
     }
     if (!any) h += '<div class="card glass-card"><div class="empty light">Noch keine To-dos. Links eins anlegen oder aus Google Notizen übernehmen.</div></div>';
+    h += '</div></div>';
+    return h;
+  }
+
+  function packView(now) {
+    var today = dayKey(now);
+    var items = packItems();
+    var open = packOpen();
+    var done = items.length - open;
+    var headline = !items.length ? 'Packliste ist leer' : !open ? 'Alles gepackt' : done + ' von ' + items.length + ' gepackt';
+    var h = '<section class="page-head"><div><div class="eyebrow light">PACKLISTE</div><h1 class="headline">' + esc(headline) + '</h1>';
+    if (items.length) h += '<div class="progress"><i style="width:' + Math.round(done / items.length * 100) + '%"></i></div>';
+    h += '</div>';
+    if (items.length) {
+      h += '<div class="pill-row">';
+      if (done) h += '<button class="pill glass" data-act="pack-uncheck">' + icon('refresh') + 'Haken entfernen</button>';
+      h += '<button class="pill glass" data-act="pack-clear">' + icon('trash') + 'Liste leeren</button>';
+      h += '</div>';
+    }
+    h += '</section>';
+
+    h += '<div class="todo-layout"><div class="todo-form-col"><div class="card cream">';
+    h += '<div class="card-head"><span class="icon-circle yellow">' + icon('suitcase') + '</span><span class="eyebrow">AUF DIE LISTE</span></div>';
+    h += addFormHtml(today, false, state.packForm);
+    h += '</div>';
+    h += '<button class="pill glass import-btn" data-act="modal" data-modal="import" data-list="pack">' + icon('download') + 'Aus Google Notizen übernehmen</button>';
+    h += '</div><div class="todo-list-col">';
+
+    var groups = groupPack(items, members());
+    for (var k = 0; k < groups.length; k++) {
+      var g = groups[k];
+      h += '<div class="card cream todo-group"><div class="group-title">' + esc(g.label) + ' <span>' + (g.items.length - g.open) + '/' + g.items.length + '</span></div><ul class="todo-list">';
+      for (var x = 0; x < g.items.length; x++) h += todoRow(g.items[x], today, { editable: true, deletable: true, groupWho: g.who });
+      h += '</ul></div>';
+    }
+    if (!groups.length) h += '<div class="card glass-card"><div class="empty light">Noch nichts auf der Packliste. Links Dinge eintragen oder eure Liste aus Google Notizen übernehmen. Nach dem Urlaub „Haken entfernen“ tippen – dann ist die Liste für die nächste Reise wieder bereit.</div></div>';
     h += '</div></div>';
     return h;
   }
@@ -906,14 +991,15 @@
 
   function navHtml() {
     var n = inboxItems().length;
-    var items = [['home', 'home', 'Heute'], ['calendar', 'calendar', 'Kalender'], ['todos', 'list', 'To-dos'], ['inbox', 'inbox', 'Eingang']];
+    var items = [['home', 'home', 'Heute'], ['calendar', 'calendar', 'Kalender'], ['todos', 'list', 'To-dos'], ['pack', 'suitcase', 'Packliste'], ['inbox', 'inbox', 'Eingang']];
     var h = '<nav class="bottom-nav">';
     for (var i = 0; i < items.length; i++) {
       h += '<button class="nav-item' + (state.view === items[i][0] ? ' active' : '') + '" data-act="view" data-view="' + items[i][0] + '">' + icon(items[i][1]) + '<span>' + items[i][2] + '</span>' +
         (items[i][0] === 'inbox' && n ? '<i class="nav-count">' + n + '</i>' : '') + '</button>';
     }
     h += '</nav>';
-    h += '<button class="fab glass" data-act="modal" data-modal="add" aria-label="To-do hinzufügen">' + icon('pencil') + '</button>';
+    var pack = state.view === 'pack';
+    h += '<button class="fab glass" data-act="modal" data-modal="' + (pack ? 'add-pack' : 'add') + '" aria-label="' + (pack ? 'Auf die Packliste' : 'To-do hinzufügen') + '">' + icon(pack ? 'plus' : 'pencil') + '</button>';
     return h;
   }
 
@@ -960,7 +1046,7 @@
       app.innerHTML = headerHtmlSafe(now) + '<div class="loading-block">' + (state.error ? icon('cloudOff') + esc(errorText(state.error)) : icon('refresh', 'spin') + 'Daten werden geladen …') + '</div>';
       return;
     }
-    var body = state.view === 'calendar' ? calendarView(now) : state.view === 'todos' ? todosView(now) :
+    var body = state.view === 'calendar' ? calendarView(now) : state.view === 'todos' ? todosView(now) : state.view === 'pack' ? packView(now) :
       state.view === 'inbox' ? inboxView(now) : homeView(now);
     app.innerHTML = '<div class="page view-' + state.view + '">' + headerHtml(now) + body + footerStatus() + '</div>' + navHtml();
   }
@@ -979,7 +1065,8 @@
     var today = todayKey();
     var title = '', body = '';
     if (state.modal === 'add') { title = 'Neues To-do'; body = addFormHtml(today, true, state.form); }
-    if (state.modal === 'edit' && state.editForm) { title = 'To-do bearbeiten'; body = addFormHtml(today, true, state.editForm); }
+    if (state.modal === 'add-pack') { title = 'Auf die Packliste'; body = addFormHtml(today, true, state.packForm); }
+    if (state.modal === 'edit' && state.editForm) { title = state.editForm.list === 'pack' ? 'Packliste bearbeiten' : 'To-do bearbeiten'; body = addFormHtml(today, true, state.editForm); }
     if (state.modal === 'settings') {
       title = 'Einstellungen';
       body = settingsFields() + '<button type="button" class="pill big ghost-danger" data-act="logout">Dieses Gerät abmelden</button>' +
@@ -987,8 +1074,9 @@
     }
     if (state.modal === 'import') {
       title = 'Aus Google Notizen übernehmen';
-      body = '<p class="muted">In Google Notizen die Liste öffnen, den Text markieren und kopieren, dann hier einfügen. Jede Zeile wird ein To-do; Kästchen und Spiegelstriche werden entfernt.</p>' +
-        '<form data-form="import"><textarea class="text-input area" name="text" placeholder="Milch kaufen&#10;Kita-Formular abgeben"></textarea>' +
+      var toPack = state.importList === 'pack';
+      body = '<p class="muted">In Google Notizen die Liste öffnen, den Text markieren und kopieren, dann hier einfügen. Jede Zeile wird ' + (toPack ? 'ein Eintrag auf der Packliste' : 'ein To-do') + '; Kästchen und Spiegelstriche werden entfernt.</p>' +
+        '<form data-form="import"><textarea class="text-input area" name="text" placeholder="' + (toPack ? 'Reisepässe&#10;Ladekabel&#10;Sonnencreme' : 'Milch kaufen&#10;Kita-Formular abgeben') + '"></textarea>' +
         '<button type="submit" class="pill solid big">' + icon('download') + 'Übernehmen</button></form>';
     }
     root.innerHTML = '<div class="modal-backdrop" data-act="close-modal"></div><div class="modal card cream">' +
@@ -1080,26 +1168,29 @@
     });
   }
 
-  function addTodo() {
-    var f = state.form;
+  function addTodo(f) {
+    f = f || state.form;
     var title = (f.title || '').replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '');
     if (!title) { toast(errorText('title_missing')); return; }
-    var tmp = { id: 'tmp-' + Date.now(), title: title, who: f.who, due: f.due, done: false, created: Date.now(), doneAt: 0, source: 'manuell' };
+    var list = f.list === 'pack' ? 'pack' : '';
+    var tmp = { id: 'tmp-' + Date.now(), title: title, who: f.who, due: list ? '' : f.due, done: false, created: Date.now(), doneAt: 0, source: 'manuell', list: list };
     var inboxId = f.inboxId || '';
     var removed = inboxId ? removeInboxLocal(inboxId) : null;
     state.snap.todos.push(tmp);
-    state.form = { title: '', who: f.who, due: '' };
-    if (state.modal === 'add') { state.modal = null; renderModal(); }
+    if (list) state.packForm = { title: '', who: f.who, due: '', list: 'pack' };
+    else state.form = { title: '', who: f.who, due: '' };
+    if (state.modal === 'add' || state.modal === 'add-pack') { state.modal = null; renderModal(); }
     blurActive();
     saveSnap();
     var payload = { title: title, who: tmp.who, due: tmp.due };
+    if (list) payload.list = list;
     if (inboxId) payload.inbox_id = inboxId;
     api('todo_add', payload, function (err, t) {
       var cur = findTodo(tmp.id);
       if (err) {
         if (cur) state.snap.todos.splice(cur.index, 1);
         if (removed) state.snap.inbox.splice(removed.index, 0, removed.item);
-        state.form.title = title;
+        (list ? state.packForm : state.form).title = title;
         saveSnap();
         toast(errorText(err));
       } else {
@@ -1140,7 +1231,7 @@
     var f = findTodo(id);
     if (!f) return;
     if (id.indexOf('tmp-') === 0) { toast('Wird noch gespeichert …'); return; }
-    state.editForm = { id: id, title: f.todo.title, who: f.todo.who || '', due: f.todo.due || '' };
+    state.editForm = { id: id, title: f.todo.title, who: f.todo.who || '', due: f.todo.due || '', list: f.todo.list || '' };
     state.modal = 'edit';
     renderModal();
   }
@@ -1171,6 +1262,27 @@
     if (!g.overdue.length) return;
     if (!window.confirm(plural(g.overdue.length, 'überfälliges To-do', 'überfällige To-dos') + ' auf heute legen?')) return;
     for (var i = 0; i < g.overdue.length; i++) patchTodo(g.overdue[i].id, { due: today });
+  }
+
+  /** Packliste: alle Haken entfernen (op 'uncheck') oder alle Einträge löschen (op 'clear'). */
+  function packBulk(op) {
+    var items = packItems();
+    if (!items.length) return;
+    var question = op === 'clear'
+      ? 'Ganze Packliste löschen (' + plural(items.length, 'Eintrag', 'Einträge') + ')?'
+      : 'Alle Haken entfernen? Die Einträge bleiben für die nächste Reise.';
+    if (!window.confirm(question)) return;
+    var todos = state.snap.todos;
+    for (var i = todos.length - 1; i >= 0; i--) {
+      if (todos[i].list !== 'pack') continue;
+      if (op === 'clear') todos.splice(i, 1);
+      else { todos[i].done = false; todos[i].doneAt = 0; }
+    }
+    saveSnap();
+    api('list_bulk', { list: 'pack', op: op }, function (err) {
+      if (err) { toast(errorText(err)); load(false); }
+      else toast(op === 'clear' ? 'Packliste geleert' : 'Haken entfernt');
+    });
   }
 
   /** Fragt nach und löscht; true, wenn gelöscht wurde. */
@@ -1253,7 +1365,13 @@
     if (act === 'view') { state.view = t.getAttribute('data-view'); render(); window.scrollTo(0, 0); }
     else if (act === 'who') { state.who = t.getAttribute('data-who'); state.view = 'todos'; render(); }
     else if (act === 'refresh') load(true);
-    else if (act === 'modal') { state.modal = t.getAttribute('data-modal'); renderModal(); }
+    else if (act === 'modal') {
+      state.modal = t.getAttribute('data-modal');
+      if (state.modal === 'import') state.importList = t.getAttribute('data-list') === 'pack' ? 'pack' : '';
+      renderModal();
+    }
+    else if (act === 'pack-uncheck') packBulk('uncheck');
+    else if (act === 'pack-clear') packBulk('clear');
     else if (act === 'close-modal') closeModal();
     else if (act === 'inbox-todo') inboxToTodo(id);
     else if (act === 'inbox-done') inboxDone([id]);
@@ -1288,6 +1406,7 @@
   function formFor(el) {
     var form = el && closest(el, 'data-form', document.body);
     if (form && form.getAttribute('data-form') === 'edit' && state.editForm) return state.editForm;
+    if (form && form.getAttribute('data-form') === 'pack') return state.packForm;
     return state.form;
   }
 
@@ -1308,7 +1427,8 @@
     var kind = form.getAttribute('data-form');
     if (!kind) return;
     ev.preventDefault();
-    if (kind === 'add') { syncFormFromDom(form); addTodo(); }
+    if (kind === 'add') { syncFormFromDom(form); addTodo(state.form); }
+    if (kind === 'pack') { syncFormFromDom(form); addTodo(state.packForm); }
     if (kind === 'edit') { syncFormFromDom(form); saveEdit(); }
     if (kind === 'settings') saveSettings(form);
     if (kind === 'import') importText(form);
@@ -1340,12 +1460,13 @@
   function importText(form) {
     var text = form.text.value;
     if (!/\S/.test(text)) { toast('Bitte Text einfügen'); return; }
-    api('todo_import', { text: text }, function (err, res) {
+    var list = state.importList;
+    api('todo_import', { text: text, list: list }, function (err, res) {
       if (err) { toast(errorText(err)); return; }
       state.modal = null;
       blurActive();
       renderModal();
-      toast(plural(res.count, 'To-do', 'To-dos') + ' übernommen');
+      toast(list === 'pack' ? plural(res.count, 'Eintrag', 'Einträge') + ' auf die Packliste übernommen' : plural(res.count, 'To-do', 'To-dos') + ' übernommen');
       load(false);
     });
   }
@@ -1388,7 +1509,7 @@
     weatherInfo: weatherInfo, esc: esc, VERSION: VERSION,
     findDate: findDate, analyzeInbox: analyzeInbox, todoTitleFor: todoTitleFor, relTime: relTime,
     buildMatchers: buildMatchers, eventPeople: eventPeople, stripNames: stripNames, statusFor: statusFor,
-    dutyFor: dutyFor, peopleDay: peopleDay, validApiUrl: validApiUrl, safeMailLink: safeMailLink
+    dutyFor: dutyFor, peopleDay: peopleDay, groupPack: groupPack, validApiUrl: validApiUrl, safeMailLink: safeMailLink
   };
 
   if (!window.HM_NO_BOOT) {
