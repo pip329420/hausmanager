@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.4.1';
+  var VERSION = '0.4.2';
   var REFRESH_MS = 5 * 60 * 1000;
   var LS_CONFIG = 'hm.config';
   var LS_SNAPSHOT = 'hm.snapshot';
@@ -520,8 +520,27 @@
     return out;
   }
   /** Altes Server-Skript (vor 0.4) kennt die Packliste nicht und würde Einträge als To-dos speichern. */
-  function serverOutdated() { return !!(state.snap && !state.snap.apiVersion); }
-  var OUTDATED_TEXT = 'Das Server-Skript in Apps Script ist noch die alte Version. Bitte Store.gs und Api.gs ersetzen und unter „Bereitstellungen verwalten“ eine neue Version bereitstellen.';
+  function serverOutdated() { return !!(state.snap && !state.snap.packSupport); }
+  /** Skriptdateien, die in Apps Script noch alt sind. */
+  function outdatedFiles() {
+    var s = state.snap && state.snap.server;
+    if (!state.snap) return [];
+    if (!s) return ['Api.gs', 'Store.gs', 'Inbox.gs']; // zu alt, um es genau zu sagen
+    var out = [];
+    if (!s.store || !state.snap.packSupport) out.push('Store.gs');
+    if (!s.inbox) out.push('Inbox.gs');
+    return out;
+  }
+  function outdatedText() {
+    var f = outdatedFiles();
+    return 'In Apps Script noch alt: ' + f.join(', ') + '. ' + (f.length > 1 ? 'Diese Dateien' : 'Diese Datei') +
+      ' komplett ersetzen, dann Bereitstellen → Bereitstellungen verwalten → Stift → Version: Neue Version → Bereitstellen.';
+  }
+  function serverLabel() {
+    var s = state.snap && state.snap.server;
+    if (!s) return 'Server alt (vor 0.4.1)';
+    return 'Server: Api ' + (s.api || 'alt') + ' · Store ' + (s.store || 'alt') + ' · Inbox ' + (s.inbox || 'alt');
+  }
 
   function packOpen() {
     var p = packItems();
@@ -916,7 +935,7 @@
     }
     h += '</section>';
 
-    if (serverOutdated()) h += '<div class="card cream outdated">' + icon('cloudOff') + '<div><b>Packliste noch nicht nutzbar</b><br>' + esc(OUTDATED_TEXT) + '</div></div>';
+    if (serverOutdated()) h += '<div class="card cream outdated">' + icon('cloudOff') + '<div><b>Packliste noch nicht nutzbar</b><br>' + esc(outdatedText()) + '</div></div>';
     h += '<div class="todo-layout"><div class="todo-form-col"><div class="card cream">';
     h += '<div class="card-head"><span class="icon-circle yellow">' + icon('suitcase') + '</span><span class="eyebrow">AUF DIE LISTE</span></div>';
     h += addFormHtml(today, false, state.packForm);
@@ -1076,7 +1095,7 @@
     if (state.modal === 'settings') {
       title = 'Einstellungen';
       body = settingsFields() + '<button type="button" class="pill big ghost-danger" data-act="logout">Dieses Gerät abmelden</button>' +
-        '<p class="muted small">Version ' + VERSION + (state.snap ? ' · Server ' + esc(state.snap.apiVersion || 'alt (vor 0.4)') + ' · Stand ' + hhmm(state.snap.generated) : '') + '</p>';
+        '<p class="muted small">Version ' + VERSION + (state.snap ? ' · ' + esc(serverLabel()) + ' · Stand ' + hhmm(state.snap.generated) : '') + '</p>';
     }
     if (state.modal === 'import') {
       title = 'Aus Google Notizen übernehmen';
