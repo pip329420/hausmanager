@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.4.0';
+  var VERSION = '0.4.1';
   var REFRESH_MS = 5 * 60 * 1000;
   var LS_CONFIG = 'hm.config';
   var LS_SNAPSHOT = 'hm.snapshot';
@@ -519,6 +519,10 @@
     for (var i = 0; i < all.length; i++) if (all[i].list === 'pack') out.push(all[i]);
     return out;
   }
+  /** Altes Server-Skript (vor 0.4) kennt die Packliste nicht und würde Einträge als To-dos speichern. */
+  function serverOutdated() { return !!(state.snap && !state.snap.apiVersion); }
+  var OUTDATED_TEXT = 'Das Server-Skript in Apps Script ist noch die alte Version. Bitte Store.gs und Api.gs ersetzen und unter „Bereitstellungen verwalten“ eine neue Version bereitstellen.';
+
   function packOpen() {
     var p = packItems();
     var n = 0;
@@ -835,6 +839,7 @@
     if (!pack) h += dueFieldsHtml(today, f);
     if (editing) {
       h += '<button type="submit" class="pill solid big">' + icon('check') + 'Speichern</button>';
+      h += '<button type="button" class="pill big ghost" data-act="edit-move">' + icon(pack ? 'list' : 'suitcase') + (pack ? 'Zu den To-dos verschieben' : 'Auf die Packliste verschieben') + '</button>';
       h += '<button type="button" class="pill big ghost-danger" data-act="edit-delete">' + icon('trash') + 'Löschen</button>';
     } else {
       h += '<button type="submit" class="pill solid big">' + icon('plus') + (pack ? 'Auf die Liste' : 'Hinzufügen') + '</button>';
@@ -911,6 +916,7 @@
     }
     h += '</section>';
 
+    if (serverOutdated()) h += '<div class="card cream outdated">' + icon('cloudOff') + '<div><b>Packliste noch nicht nutzbar</b><br>' + esc(OUTDATED_TEXT) + '</div></div>';
     h += '<div class="todo-layout"><div class="todo-form-col"><div class="card cream">';
     h += '<div class="card-head"><span class="icon-circle yellow">' + icon('suitcase') + '</span><span class="eyebrow">AUF DIE LISTE</span></div>';
     h += addFormHtml(today, false, state.packForm);
@@ -1070,7 +1076,7 @@
     if (state.modal === 'settings') {
       title = 'Einstellungen';
       body = settingsFields() + '<button type="button" class="pill big ghost-danger" data-act="logout">Dieses Gerät abmelden</button>' +
-        '<p class="muted small">Version ' + VERSION + (state.snap ? ' · Stand ' + hhmm(state.snap.generated) : '') + '</p>';
+        '<p class="muted small">Version ' + VERSION + (state.snap ? ' · Server ' + esc(state.snap.apiVersion || 'alt (vor 0.4)') + ' · Stand ' + hhmm(state.snap.generated) : '') + '</p>';
     }
     if (state.modal === 'import') {
       title = 'Aus Google Notizen übernehmen';
@@ -1173,6 +1179,7 @@
     var title = (f.title || '').replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '');
     if (!title) { toast(errorText('title_missing')); return; }
     var list = f.list === 'pack' ? 'pack' : '';
+    if (list && serverOutdated()) { toast('Server-Skript veraltet – siehe Hinweis oben'); return; }
     var tmp = { id: 'tmp-' + Date.now(), title: title, who: f.who, due: list ? '' : f.due, done: false, created: Date.now(), doneAt: 0, source: 'manuell', list: list };
     var inboxId = f.inboxId || '';
     var removed = inboxId ? removeInboxLocal(inboxId) : null;
@@ -1390,6 +1397,15 @@
     else if (act === 'overdue-today') overdueToToday();
     else if (act === 'delete') deleteTodo(id);
     else if (act === 'logout') logout();
+    else if (act === 'edit-move') {
+      var mv = state.editForm;
+      if (mv && mv.list !== 'pack' && serverOutdated()) toast('Server-Skript veraltet – siehe Hinweis auf der Packliste');
+      else if (mv) {
+        var toPack = mv.list !== 'pack';
+        closeModal();
+        if (patchTodo(mv.id, toPack ? { list: 'pack', due: '' } : { list: '' })) toast(toPack ? 'Auf die Packliste verschoben' : 'Zu den To-dos verschoben');
+      }
+    }
     else if (act === 'edit-delete') {
       var editId = state.editForm && state.editForm.id;
       if (editId && deleteTodo(editId)) closeModal();
@@ -1461,6 +1477,7 @@
     var text = form.text.value;
     if (!/\S/.test(text)) { toast('Bitte Text einfügen'); return; }
     var list = state.importList;
+    if (list && serverOutdated()) { toast('Server-Skript veraltet – siehe Hinweis auf der Packliste'); return; }
     api('todo_import', { text: text, list: list }, function (err, res) {
       if (err) { toast(errorText(err)); return; }
       state.modal = null;
