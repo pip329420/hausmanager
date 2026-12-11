@@ -155,6 +155,27 @@
   var mixed = H.groupTodos([{ id: 'a', title: 'x', due: '', done: false, created: 1 }].concat(packs), '2026-12-02', '');
   eq('To-dos ohne Packliste', mixed.nodate.length + mixed.done.length, 1);
 
+  // Tagesleiste
+  function tev(id, h1, m1, h2, m2) {
+    return { id: id, title: id, allDay: false, start: new Date(2026, 11, 2, h1, m1).getTime(), end: new Date(2026, 11, 2, h2, m2).getTime(), startDate: '2026-12-02', endDate: '2026-12-02', kind: 'family' };
+  }
+  var lay = H.dayLanes([tev('a', 9, 0, 10, 0), tev('b', 9, 30, 11, 0), tev('c', 10, 0, 12, 0)], '2026-12-02', 7, 21, 0);
+  eq('Tagesleiste Spuren bei Überlappung', lay.items.map(function (x) { return x.lane; }), [0, 1, 0]);
+  eq('Tagesleiste Lage in Prozent', Math.round(lay.items[0].left * 100) / 100, Math.round(2 / 14 * 10000) / 100);
+  var lay2 = H.dayLanes([tev('k', 15, 0, 15, 15), tev('l', 15, 30, 16, 0)], '2026-12-02', 7, 21, 12);
+  eq('Tagesleiste Mindestbreite schiebt in neue Spur', lay2.items.map(function (x) { return x.lane; }), [0, 1]);
+  eq('Tagesleiste spät: bleibt im Bereich', H.dayLanes([tev('z', 20, 45, 21, 0)], '2026-12-02', 7, 21, 12).items[0].left + 12 <= 100.0001, true);
+  eq('Tagesleiste Bereich Standard', H.dayRange([tev('a', 9, 0, 10, 0)], '2026-12-02'), { start: 7, end: 21 });
+  eq('Tagesleiste Bereich früh und spät', H.dayRange([tev('f', 5, 30, 6, 0), tev('s', 21, 0, 22, 30)], '2026-12-02'), { start: 5, end: 23 });
+
+  // Uhrzeit
+  var timed = H.groupTodos([
+    { id: 't1', title: 'spät', due: '2026-12-02', time: '18:00', done: false, created: 1 },
+    { id: 't2', title: 'ohne', due: '2026-12-02', time: '', done: false, created: 2 },
+    { id: 't3', title: 'früh', due: '2026-12-02', time: '08:30', done: false, created: 3 }
+  ], '2026-12-02', '');
+  eq('Uhrzeit sortiert, ohne Uhrzeit zuerst', timed.today.map(function (t) { return t.id; }), ['t2', 't3', 't1']);
+
   // Sicherheit
   eq('API-URL Apps Script', H.validApiUrl('https://script.google.com/macros/s/AKfycbx_Ab-12/exec'), true);
   eq('API-URL fremder Host', H.validApiUrl('https://script.google.com.evil.example/macros/s/x/exec'), false);

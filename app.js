@@ -6,10 +6,11 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.4.2';
+  var VERSION = '0.6.0';
   var REFRESH_MS = 5 * 60 * 1000;
   var LS_CONFIG = 'hm.config';
   var LS_SNAPSHOT = 'hm.snapshot';
+  var LS_THEME = 'hm.theme'; // 'plum' (Standard) oder 'graphite'
   var DEV_KEY = 'entwicklung-schluessel-0123456789abcdef'; // nur für den lokalen Mock-Server
   // Nur echte Apps-Script-Web-Apps: So kann der Schlüssel nie an eine fremde Adresse gehen.
   var API_URL_RE = /^https:\/\/script\.google\.com\/(?:a\/[A-Za-z0-9.\-]+\/)?macros\/s\/[A-Za-z0-9_\-]+\/exec$/;
@@ -115,7 +116,13 @@
       if (who && t.who && t.who !== who) continue;
       g[todoBucket(t, today)].push(t);
     }
-    var byDue = function (a, b) { return a.due < b.due ? -1 : a.due > b.due ? 1 : a.created - b.created; };
+    // Datum, dann Uhrzeit (ohne Uhrzeit zuerst, wie ganztägig), dann Eingabe-Reihenfolge
+    var byDue = function (a, b) {
+      if (a.due !== b.due) return a.due < b.due ? -1 : 1;
+      var ta = a.time || '', tb = b.time || '';
+      if (ta !== tb) return ta < tb ? -1 : 1;
+      return a.created - b.created;
+    };
     g.overdue.sort(byDue);
     g.today.sort(byDue);
     g.later.sort(byDue);
@@ -147,6 +154,55 @@
       out.push(groups[k]);
     }
     return out;
+  }
+
+  /**
+   * Termine mit Uhrzeit eines Tages für die Tagesleiste: Lage in Prozent und Spur.
+   * Überlappende Termine landen in getrennten Spuren (untereinander).
+   * Rückgabe: { items: [{ e, left, width, lane }], lanes: Anzahl }
+   */
+  function dayLanes(events, key, startH, endH, minPct) {
+    var d = parseKey(key);
+    var t0 = new Date(d.getFullYear(), d.getMonth(), d.getDate(), startH).getTime();
+    var t1 = new Date(d.getFullYear(), d.getMonth(), d.getDate(), endH).getTime();
+    var list = eventsOn(events, key);
+    var timed = [];
+    for (var i = 0; i < list.length; i++) if (!list[i].allDay) timed.push(list[i]);
+    timed.sort(function (a, b) { return a.start - b.start; });
+    var laneEnd = [];
+    var items = [];
+    for (var j = 0; j < timed.length; j++) {
+      var e = timed[j];
+      var s = Math.max(e.start, t0);
+      var en = Math.min(e.end, t1);
+      if (en < s) en = s;
+      // Kurze Termine bekommen eine Mindestbreite, damit Uhrzeit und Titel lesbar bleiben
+      var minMs = (t1 - t0) * (minPct || 0) / 100;
+      var vs = s, ve = Math.max(en, s + minMs);
+      if (ve > t1) { vs = Math.max(t0, t1 - (ve - vs)); ve = t1; }
+      var lane = 0;
+      while (lane < laneEnd.length && laneEnd[lane] > vs) lane++;
+      laneEnd[lane] = Math.max(ve, vs + 1);
+      items.push({ e: e, left: (vs - t0) / (t1 - t0) * 100, width: (ve - vs) / (t1 - t0) * 100, lane: lane });
+    }
+    return { items: items, lanes: laneEnd.length };
+  }
+
+  /** Stundenbereich der Tagesleiste: mindestens 7 bis 21 Uhr, erweitert für frühe oder späte Termine. */
+  function dayRange(events, key) {
+    var d = parseKey(key);
+    var base = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    var lo = 7, hi = 21;
+    var list = eventsOn(events, key);
+    for (var i = 0; i < list.length; i++) {
+      var e = list[i];
+      if (e.allDay) continue;
+      var sh = Math.floor((Math.max(e.start, base) - base) / 36e5);
+      var eh = Math.ceil((Math.min(e.end, base + 864e5) - base) / 36e5);
+      if (sh < lo) lo = Math.max(0, sh);
+      if (eh > hi) hi = Math.min(24, eh);
+    }
+    return { start: lo, end: hi };
   }
 
   function weatherInfo(code, night) {
@@ -491,7 +547,7 @@
     modal: null,
     loading: false,
     error: null,
-    form: { title: '', who: '', due: '' },
+    form: { title: '', who: '', due: '', time: '' },
     packForm: { title: '', who: '', due: '', list: 'pack' },
     importList: '', // '' = To-dos, 'pack' = Packliste
     editForm: null, // {id, title, who, due} während der Bearbeiten-Dialog offen ist
@@ -501,6 +557,8 @@
   var PEOPLE_SWITCH_HOUR = 19; // ab dann zeigt "Wer macht was" den nächsten Tag
 
   function todayKey() { return dayKey(new Date()); }
+  function nowHHMM() { var d = new Date(); return pad(d.getHours()) + ':' + pad(d.getMinutes()); }
+  function timeSupported() { return !!(state.snap && state.snap.timeSupport); }
   function members() { return (state.snap && state.snap.members) || []; }
   function aliases() { return (state.snap && state.snap.aliases) || {}; }
   function matchers() { return buildMatchers(members(), aliases()); }
@@ -513,6 +571,23 @@
     return h;
   }
   function inboxItems() { return (state.snap && state.snap.inbox) || []; }
+  /** '#EE9B5E' + 0.2 -> 'rgba(238,155,94,0.2)' */
+  function tint(hex, a) {
+    var n = parseInt(String(hex).slice(1), 16);
+    return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')';
+  }
+  /** Kartenkopf: kleines Liniensymbol, Titel, rechts optional ein Link oder eine Angabe. */
+  function cardHead(iconName, title, right) {
+    return '<div class="card-head">' + icon(iconName) + '<span class="card-title">' + esc(title) + '</span>' + (right || '') + '</div>';
+  }
+  function themeName() { return lsGet(LS_THEME) === 'graphite' ? 'graphite' : 'plum'; }
+  function applyBodyClass() {
+    var h = new Date().getHours();
+    var cls = [];
+    if (themeName() === 'graphite') cls.push('theme-graphite');
+    if (h >= 22 || h < 6) cls.push('night');
+    document.body.className = cls.join(' ');
+  }
   function packItems() {
     var all = (state.snap && state.snap.todos) || [];
     var out = [];
@@ -571,29 +646,21 @@
 
     var h = '<header class="top">';
     h += '<div class="top-left">';
-    h += '<div class="eyebrow light" id="hm-date">' + esc(longDate(now).toUpperCase()) + '</div>';
+    h += '<div class="label light" id="hm-date">' + esc(longDate(now)) + '</div>';
     h += '<div class="clock-row"><div class="clock" id="hm-clock">' + pad(now.getHours()) + ':' + pad(now.getMinutes()) + '</div>';
     var nInbox = (snap.inbox || []).length;
     h += '<button class="round-btn glass hide-phone" data-act="view" data-view="calendar" aria-label="Kalender">' + icon('calendar') +
-      (nEvents ? '<span class="badge yellow">' + nEvents + '</span>' : '') + '</button>';
+      (nEvents ? '<span class="badge">' + nEvents + '</span>' : '') + '</button>';
     h += '<button class="round-btn glass" data-act="view" data-view="todos" aria-label="To-dos">' + icon('list') +
-      (nDue ? '<span class="badge red">' + nDue + '</span>' : '') + '</button>';
+      (nDue ? '<span class="badge">' + nDue + '</span>' : '') + '</button>';
     h += '<button class="round-btn glass" data-act="view" data-view="inbox" aria-label="Eingang">' + icon('inbox') +
-      (nInbox ? '<span class="badge blue">' + nInbox + '</span>' : '') + '</button>';
+      (nInbox ? '<span class="badge">' + nInbox + '</span>' : '') + '</button>';
     h += '</div></div>';
 
     h += '<div class="top-right">';
     if (w) {
       var wi = weatherInfo(w.code, isNight(w, now));
       h += '<div class="pill glass weather-pill">' + icon(wi.icon) + '<b>' + w.t + '°</b><span>' + esc(wi.text) + '</span></div>';
-    }
-    var m = members();
-    if (m.length) {
-      h += '<div class="avatars">';
-      for (var i = 0; i < m.length; i++) {
-        h += '<span data-act="who" data-who="' + esc(m[i]) + '" class="avatar-btn">' + avatar(m[i]) + '</span>';
-      }
-      h += '</div>';
     }
     h += '<button class="round-btn glass" data-act="modal" data-modal="settings" aria-label="Einstellungen">' + icon('gear') + '</button>';
     h += '</div></header>';
@@ -633,7 +700,7 @@
     var people = peopleHtml(now);
     // Mit "Wer macht was" stehen die Knöpfe auf dem iPad nicht hier (Eingang oben, Stift unten rechts), am Handy darunter.
     var h = '<section class="status' + (people ? ' has-people' : '') + '">';
-    h += '<div class="status-text"><div class="eyebrow light">ÜBERBLICK</div>';
+    h += '<div class="status-text">';
     h += '<h1 class="headline">' + esc(headline) + '</h1>';
     if (sub) h += '<div class="subline">' + sub + '</div>';
     h += '</div>';
@@ -656,7 +723,7 @@
     var people = peopleDay(state.snap.events, m, aliases(), key);
     var nowMs = now.getTime();
 
-    var h = '<div class="people"><div class="eyebrow light">WER MACHT WAS · ' + (evening ? 'MORGEN' : 'HEUTE') + '</div><div class="people-row">';
+    var h = '<div class="people"><div class="label light">Wer macht was · ' + (evening ? 'morgen' : 'heute') + '</div><div class="people-row">';
     for (var i = 0; i < people.length; i++) {
       var p = people[i];
       var chips = '';
@@ -678,7 +745,7 @@
       } else {
         sub = chips ? '' : 'nichts eingetragen';
       }
-      h += '<div class="person-pill glass" data-act="view" data-view="calendar">' + avatar(p.name) +
+      h += '<div class="person-pill" data-act="view" data-view="calendar">' + avatar(p.name) +
         '<div class="person-body"><div class="person-top"><b>' + esc(p.name) + '</b>' + chips + '</div>' +
         (sub ? '<div class="person-sub">' + sub + '</div>' : '') + '</div></div>';
     }
@@ -689,9 +756,9 @@
   function weatherCard(now) {
     var w = state.snap.weather;
     var h = '<div class="card glass-card weather-card">';
-    h += '<div class="card-head"><span class="icon-circle glass-circle">' + icon(w ? weatherInfo(w.code, isNight(w, now)).icon : 'sun') + '</span><span class="eyebrow light">WETTER</span></div>';
+    h += cardHead(w ? weatherInfo(w.code, isNight(w, now)).icon : 'sun', 'Wetter', w && w.place ? '<span class="card-meta">' + esc(w.place) + '</span>' : '');
     if (!w) {
-      h += '<div class="empty light">Ort im Sheet unter <b>wetter_ort</b> eintragen.</div></div>';
+      h += '<div class="empty light">Ort im Sheet unter <b>wetter_ort</b> eintragen</div></div>';
       return h;
     }
     var wi = weatherInfo(w.code, isNight(w, now));
@@ -708,50 +775,111 @@
     return h;
   }
 
-  function todayCard(now) {
+  /** Die Tagesleiste: Zeitstrahl des Tages (abends von morgen), Termine als Balken in der Farbe der Person. */
+  function timelineCard(now) {
     var today = dayKey(now);
-    var list = eventsOn(state.snap.events, today);
-    var h = '<div class="card cream today-card" data-act="view" data-view="calendar">';
-    h += '<div class="card-head"><span class="icon-circle green">' + icon('calendar') + '</span><span class="eyebrow">HEUTE</span></div>';
+    var evening = now.getHours() >= PEOPLE_SWITCH_HOUR;
+    var key = evening ? addDaysKey(today, 1) : today;
+    var events = state.snap.events;
+    var list = eventsOn(events, key);
+    var ms = matchers();
+    var d = parseKey(key);
+    var h = '<div class="card cream timeline-card" data-act="view" data-view="calendar">';
+    h += cardHead('calendar', evening ? 'Morgen' : 'Heute', '<span class="card-meta">' + esc(DAY_NAMES[d.getDay()] + ', ' + d.getDate() + '. ' + MONTHS[d.getMonth()]) + '</span>');
     if (!list.length) {
-      h += '<div class="today-empty"><div class="big-title">Keine Termine</div><div class="muted">Ein freier Tag im Kalender.</div></div>';
-    } else {
-      h += '<ul class="agenda">';
-      var max = 4;
-      var ms = matchers();
-      for (var i = 0; i < list.length && i < max; i++) {
-        var e = list[i];
-        var past = !e.allDay && e.end <= now.getTime();
-        h += '<li class="' + (past ? 'past' : '') + (e.kind === 'holiday' ? ' holiday' : '') + '"><span class="time">' + esc(eventTimeLabel(e, today)) + '</span><span class="title">' + personDots(e, ms) + esc(e.title) + '</span></li>';
-      }
-      h += '</ul>';
-      if (list.length > max) h += '<div class="muted more">+ ' + (list.length - max) + ' weitere</div>';
+      h += '<div class="tl-empty">Keine Termine</div></div>';
+      return h;
     }
+    // Ganztägiges als schmale Bänder
+    var bands = '';
+    for (var i = 0; i < list.length; i++) {
+      var a = list[i];
+      if (!a.allDay) continue;
+      var who = eventPeople(a, ms);
+      var col = who.length ? memberColor(who[0]) : '';
+      var label = who.length ? who[0] + ' · ' + stripNames(a.title, ms) : a.title;
+      bands += '<span class="tl-band' + (a.kind === 'holiday' ? ' holiday' : '') + '"' + (col ? ' style="background:' + tint(col, 0.22) + '"' : '') + '>' +
+        (col ? '<i class="pdot" style="background:' + col + '"></i>' : '') + esc(label) + '</span>';
+    }
+    if (bands) h += '<div class="tl-allday">' + bands + '</div>';
+
+    var range = dayRange(events, key);
+    var lay = dayLanes(events, key, range.start, range.end, 12);
+    var MAX_LANES = window.innerHeight < 900 ? 2 : 3; // iPad quer: zwei Spuren, sonst passt die Seite nicht
+    var hidden = 0;
+    var nowMs = now.getTime();
+    if (lay.items.length) {
+      var lanes = Math.min(lay.lanes, MAX_LANES);
+      h += '<div class="tl"><div class="tl-track" style="height:' + (lanes * 40 - 4) + 'px">';
+      // Stundenlinien
+      for (var hr = range.start; hr <= range.end; hr++) {
+        if (hr % 2) continue;
+        h += '<i class="tl-grid" style="left:' + ((hr - range.start) / (range.end - range.start) * 100) + '%"></i>';
+      }
+      for (var j = 0; j < lay.items.length; j++) {
+        var it = lay.items[j];
+        if (it.lane >= MAX_LANES) { hidden++; continue; }
+        var ev = it.e;
+        var people = eventPeople(ev, ms);
+        var c = people.length ? memberColor(people[0]) : '';
+        var style = 'left:' + it.left + '%;width:' + it.width + '%;top:' + (it.lane * 40) + 'px;' +
+          (c ? 'background:' + tint(c, 0.24) + ';border-left-color:' + c : '');
+        var past = ev.end <= nowMs;
+        h += '<div class="tl-bar' + (past ? ' past' : '') + (c ? '' : ' plain') + '" style="' + style + '" title="' + esc(hhmm(ev.start) + ' ' + ev.title) + '">' +
+          (it.width >= 18 ? '<b>' + esc(hhmm(ev.start)) + '</b>' : '') + // schmale Balken: nur der Titel, die Zeit zeigt die Achse
+          esc(people.length ? stripNames(ev.title, ms) : ev.title) + '</div>';
+      }
+      // Jetzt-Strich (nur heute)
+      if (key === today) {
+        var t0 = new Date(d.getFullYear(), d.getMonth(), d.getDate(), range.start).getTime();
+        var t1 = new Date(d.getFullYear(), d.getMonth(), d.getDate(), range.end).getTime();
+        if (nowMs >= t0 && nowMs <= t1) h += '<i class="tl-now" style="left:' + ((nowMs - t0) / (t1 - t0) * 100) + '%"></i>';
+      }
+      h += '</div><div class="tl-axis">';
+      for (var x = range.start; x <= range.end; x++) {
+        if (x % 2) continue;
+        h += '<span style="left:' + ((x - range.start) / (range.end - range.start) * 100) + '%">' + x + '</span>';
+      }
+      h += '</div></div>';
+      if (hidden) h += '<div class="tl-more">+ ' + plural(hidden, 'weiterer Termin', 'weitere Termine') + ' gleichzeitig</div>';
+    }
+
+    // Handy: dieselben Termine als Liste (Zeitstrahl wäre zu schmal)
+    h += '<ul class="agenda tl-list">';
+    for (var k = 0; k < list.length && k < 5; k++) {
+      var e2 = list[k];
+      var pst = !e2.allDay && e2.end <= nowMs;
+      h += '<li class="' + (pst ? 'past' : '') + (e2.kind === 'holiday' ? ' holiday' : '') + '"><span class="time">' + esc(eventTimeLabel(e2, key)) + '</span><span class="title">' + personDots(e2, ms) + esc(e2.title) + '</span></li>';
+    }
+    h += '</ul>';
+    if (list.length > 5) h += '<div class="muted more tl-list">+ ' + (list.length - 5) + ' weitere</div>';
     h += '</div>';
     return h;
   }
 
   function dayCards(now) {
     var today = dayKey(now);
+    var first = now.getHours() >= PEOPLE_SWITCH_HOUR ? 2 : 1; // abends zeigt die Tagesleiste schon morgen
+    var ms = matchers();
     var h = '<div class="day-row">';
-    for (var i = 1; i <= 4; i++) {
+    for (var i = first; i < first + 4; i++) {
       var key = addDaysKey(today, i);
       var d = parseKey(key);
       var list = eventsOn(state.snap.events, key);
-      var n = countFamily(list);
-      var first = '';
-      for (var j = 0; j < list.length; j++) if (list[j].kind !== 'holiday') { first = list[j]; break; }
-      var holiday = '';
-      for (var k = 0; k < list.length; k++) if (list[k].kind === 'holiday') holiday = list[k].title;
       h += '<div class="card cream day-card" data-act="view" data-view="calendar">';
-      h += '<div class="day-card-top"><span class="icon-circle yellow small-text">' + DAY_SHORT[d.getDay()] + '</span>';
-      h += '<span class="count-circle' + (n ? '' : ' zero') + '">' + n + '</span></div>';
-      h += '<div class="day-card-bottom"><div class="day-name">' + (i === 1 ? 'Morgen' : DAY_NAMES[d.getDay()]) + '</div>';
-      h += '<div class="muted ellipsis">' + (first ? esc((first.allDay ? '' : hhmm(first.start) + ' ') + first.title) : (holiday ? esc(holiday) : shortDate(key) + ' · frei')) + '</div>';
-      h += '<div class="dots">';
-      for (var x = 0; x < Math.min(n, 5); x++) h += '<i class="on"></i>';
-      if (!n) h += '<i></i>';
-      h += '</div></div></div>';
+      h += '<div class="day-head"><span class="day-name">' + (i === 1 ? 'Morgen' : DAY_NAMES[d.getDay()]) + '</span><span class="day-date">' + esc(shortDate(key)) + '</span></div>';
+      if (!list.length) {
+        h += '<div class="day-free">frei</div>';
+      } else {
+        h += '<ul class="day-list">';
+        for (var j = 0; j < list.length && j < 2; j++) {
+          var e = list[j];
+          h += '<li' + (e.kind === 'holiday' ? ' class="holiday"' : '') + '><span class="dl-time">' + (e.allDay ? '' : esc(hhmm(e.start))) + '</span><span class="dl-title">' + personDots(e, ms) + esc(e.title) + '</span></li>';
+        }
+        h += '</ul>';
+        if (list.length > 2) h += '<div class="day-more">+ ' + (list.length - 2) + ' weitere</div>';
+      }
+      h += '</div>';
     }
     h += '</div>';
     return h;
@@ -764,12 +892,16 @@
     h += '<div class="todo-main"' + (opts.editable ? ' data-act="edit" data-id="' + esc(t.id) + '"' : '') + '>';
     h += '<div class="todo-title">' + esc(t.title) + '</div>';
     var meta = '';
-    if (t.due && !t.done) meta += '<span class="chip ' + b + '">' + esc(relDay(t.due, today)) + '</span>';
+    if (t.due && !t.done) {
+      // Heute mit verstrichener Uhrzeit: rot wie überfällig
+      var late = b === 'today' && t.time && t.time <= nowHHMM();
+      meta += '<span class="chip ' + (late ? 'overdue' : b) + '">' + esc(relDay(t.due, today)) + (t.time ? ' · ' + esc(t.time) : '') + '</span>';
+    }
     if (t.who && t.who !== opts.groupWho) meta += '<span class="chip who"><i style="background:' + memberColor(t.who) + '"></i>' + esc(t.who) + '</span>';
     if (meta) h += '<div class="todo-meta">' + meta + '</div>';
     h += '</div>';
     if (!t.done && (b === 'overdue' || b === 'today')) {
-      h += '<button class="postpone" data-act="postpone" data-id="' + esc(t.id) + '" aria-label="Auf morgen verschieben">Morgen' + icon('arrowNext') + '</button>';
+      h += '<button class="postpone" data-act="postpone" data-id="' + esc(t.id) + '" aria-label="Auf morgen verschieben" title="Auf morgen verschieben"><span>Morgen</span>' + icon('arrowNext') + '</button>';
     }
     if (opts.deletable) h += '<button class="icon-btn" data-act="delete" data-id="' + esc(t.id) + '" aria-label="Löschen">' + icon('trash') + '</button>';
     h += '</li>';
@@ -782,16 +914,15 @@
     var open = g.overdue.concat(g.today, g.later, g.nodate);
     var due = g.overdue.length + g.today.length;
     var h = '<div class="card cream todo-card">';
-    h += '<div class="card-head"><span class="icon-circle green">' + icon('check') + '</span><span class="eyebrow">TO-DOS</span>';
-    h += '<button class="mini-link" data-act="view" data-view="todos">Alle</button></div>';
+    h += cardHead('check', 'To-dos', '<button class="mini-link" data-act="view" data-view="todos">Alle' + icon('arrowNext') + '</button>');
     var nPack = packOpen();
     if (nPack) h += '<button class="pack-link" data-act="view" data-view="pack">' + icon('suitcase') + 'Packliste · ' + nPack + ' offen</button>';
     h += '<div class="todo-summary"><span class="big-num">' + open.length + '</span><span class="muted">offen' + (due ? ' · <b class="warn">' + due + ' fällig</b>' : '') + '</span></div>';
     if (!open.length) {
-      h += '<div class="empty">Alles erledigt.</div>';
+      h += '<div class="empty">Alles erledigt</div>';
     } else {
       h += '<ul class="todo-list compact">';
-      var max = window.innerHeight < 900 ? 5 : 7;
+      var max = window.innerHeight < 900 ? 4 : 8;
       for (var i = 0; i < open.length && i < max; i++) h += todoRow(open[i], today, { editable: true });
       h += '</ul>';
       if (open.length > max) h += '<button class="mini-link block" data-act="view" data-view="todos">+ ' + (open.length - max) + ' weitere anzeigen</button>';
@@ -803,7 +934,7 @@
   function homeView(now) {
     var h = statusHtml(now);
     h += '<div class="grid">';
-    h += '<div class="col-main"><div class="row-top">' + weatherCard(now) + todayCard(now) + '</div>' + dayCards(now) + '</div>';
+    h += '<div class="col-main">' + timelineCard(now) + '<div class="row-bottom">' + weatherCard(now) + dayCards(now) + '</div></div>';
     h += '<div class="col-side">' + todoCard(now) + '</div>';
     h += '</div>';
     return h;
@@ -811,7 +942,7 @@
 
   function calendarView(now) {
     var today = dayKey(now);
-    var h = '<section class="page-head"><div><div class="eyebrow light">KALENDER</div><h1 class="headline">Die nächsten 14 Tage</h1></div></section>';
+    var h = '<section class="page-head"><div><div class="label light">Kalender</div><h1 class="headline">Die nächsten 14 Tage</h1></div></section>';
     h += '<div class="cal-grid">';
     var ms = matchers();
     for (var i = 0; i < 14; i++) {
@@ -878,6 +1009,21 @@
     }
     h += '<input type="date" class="date-input' + (!matched ? ' active' : '') + '" data-field="due" value="' + esc(matched ? '' : f.due) + '" aria-label="Datum wählen">';
     h += '</div>';
+    h += '<div class="form-label">Uhrzeit</div>';
+    if (!timeSupported()) {
+      h += '<div class="muted small">Erst nach dem Update des Server-Skripts (Store.gs, Api.gs) verfügbar.</div>';
+      return h;
+    }
+    h += '<div class="pill-row">';
+    var times = [['', 'Ohne'], ['08:00', '8 Uhr'], ['12:00', '12 Uhr'], ['18:00', '18 Uhr']];
+    var tMatched = false;
+    for (var k = 0; k < times.length; k++) {
+      var tOn = (f.time || '') === times[k][0];
+      if (tOn) tMatched = true;
+      h += '<button type="button" class="pill small' + (tOn ? ' active' : '') + '" data-act="form-time" data-val="' + times[k][0] + '">' + times[k][1] + '</button>';
+    }
+    h += '<input type="time" class="date-input' + (!tMatched ? ' active' : '') + '" data-field="time" value="' + esc(tMatched ? '' : f.time) + '" aria-label="Uhrzeit wählen">';
+    h += '</div>';
     return h;
   }
 
@@ -886,7 +1032,7 @@
     var g = groupTodos(state.snap.todos, today, state.who);
     var m = members();
 
-    var h = '<section class="page-head"><div><div class="eyebrow light">TO-DOS</div><h1 class="headline">' +
+    var h = '<section class="page-head"><div><div class="label light">To-dos</div><h1 class="headline">' +
       plural(g.overdue.length + g.today.length + g.later.length + g.nodate.length, 'offene Aufgabe', 'offene Aufgaben') + '</h1></div>';
     h += '<div class="pill-row">';
     h += '<button class="pill glass' + (!state.who ? ' active' : '') + '" data-act="who" data-who="">Alle</button>';
@@ -896,7 +1042,7 @@
     h += '</div></section>';
 
     h += '<div class="todo-layout"><div class="todo-form-col"><div class="card cream">';
-    h += '<div class="card-head"><span class="icon-circle yellow">' + icon('plus') + '</span><span class="eyebrow">NEUES TO-DO</span></div>';
+    h += cardHead('plus', 'Neues To-do');
     h += addFormHtml(today, false);
     h += '</div>';
     h += '<button class="pill glass import-btn" data-act="modal" data-modal="import" data-list="">' + icon('download') + 'Aus Google Notizen übernehmen</button>';
@@ -924,7 +1070,7 @@
     var open = packOpen();
     var done = items.length - open;
     var headline = !items.length ? 'Packliste ist leer' : !open ? 'Alles gepackt' : done + ' von ' + items.length + ' gepackt';
-    var h = '<section class="page-head"><div><div class="eyebrow light">PACKLISTE</div><h1 class="headline">' + esc(headline) + '</h1>';
+    var h = '<section class="page-head"><div><div class="label light">Packliste</div><h1 class="headline">' + esc(headline) + '</h1>';
     if (items.length) h += '<div class="progress"><i style="width:' + Math.round(done / items.length * 100) + '%"></i></div>';
     h += '</div>';
     if (items.length) {
@@ -937,7 +1083,7 @@
 
     if (serverOutdated()) h += '<div class="card cream outdated">' + icon('cloudOff') + '<div><b>Packliste noch nicht nutzbar</b><br>' + esc(outdatedText()) + '</div></div>';
     h += '<div class="todo-layout"><div class="todo-form-col"><div class="card cream">';
-    h += '<div class="card-head"><span class="icon-circle yellow">' + icon('suitcase') + '</span><span class="eyebrow">AUF DIE LISTE</span></div>';
+    h += cardHead('suitcase', 'Auf die Liste');
     h += addFormHtml(today, false, state.packForm);
     h += '</div>';
     h += '<button class="pill glass import-btn" data-act="modal" data-modal="import" data-list="pack">' + icon('download') + 'Aus Google Notizen übernehmen</button>';
@@ -960,7 +1106,7 @@
     var a = analyzeInbox(it);
     var today = dayKey(now);
     var h = '<li class="card cream inbox-item">';
-    h += '<div class="inbox-head"><span class="icon-circle ' + src.cls + '">' + icon(src.icon) + '</span>';
+    h += '<div class="inbox-head"><span class="icon-circle">' + icon(src.icon) + '</span>';
     h += '<div class="inbox-meta"><b>' + esc(src.label) + '</b>' + (it.app ? ' · ' + esc(it.app) : '') + '<br><span class="muted">' + esc(relTime(it.time, now.getTime())) + '</span></div></div>';
     var showTitle = it.title && it.title !== it.app;
     if (showTitle) h += '<div class="inbox-title">' + esc(it.title) + '</div>';
@@ -992,7 +1138,7 @@
       counts[SOURCES[all[i].source] ? all[i].source : 'sonstiges']++;
       if (!f || all[i].source === f || (f === 'sonstiges' && !SOURCES[all[i].source])) list.push(all[i]);
     }
-    var h = '<section class="page-head"><div><div class="eyebrow light">EINGANG</div><h1 class="headline">' +
+    var h = '<section class="page-head"><div><div class="label light">Eingang</div><h1 class="headline">' +
       (all.length ? plural(all.length, 'neue Nachricht', 'neue Nachrichten') : 'Alles gelesen') + '</h1></div>';
     h += '<div class="pill-row">';
     h += '<button class="pill glass' + (!f ? ' active' : '') + '" data-act="inbox-filter" data-val="">Alle</button>';
@@ -1041,7 +1187,7 @@
 
   function setupScreen() {
     return '<div class="setup"><div class="card cream setup-card">' +
-      '<div class="card-head"><span class="icon-circle yellow">' + icon('home') + '</span><span class="eyebrow">HAUSMANAGER EINRICHTEN</span></div>' +
+      cardHead('home', 'Hausmanager einrichten') +
       '<p class="muted">Web-App-URL und Geräte-Schlüssel aus dem Apps-Script-Protokoll eintragen. Die Angaben bleiben nur auf diesem Gerät.</p>' +
       settingsFields() + '</div></div>';
   }
@@ -1094,7 +1240,11 @@
     if (state.modal === 'edit' && state.editForm) { title = state.editForm.list === 'pack' ? 'Packliste bearbeiten' : 'To-do bearbeiten'; body = addFormHtml(today, true, state.editForm); }
     if (state.modal === 'settings') {
       title = 'Einstellungen';
-      body = settingsFields() + '<button type="button" class="pill big ghost-danger" data-act="logout">Dieses Gerät abmelden</button>' +
+      var th = themeName();
+      body = '<div class="form-label">Design</div><div class="pill-row">' +
+        '<button type="button" class="pill small' + (th === 'plum' ? ' active' : '') + '" data-act="theme" data-val="plum">Pflaume</button>' +
+        '<button type="button" class="pill small' + (th === 'graphite' ? ' active' : '') + '" data-act="theme" data-val="graphite">Graphit (dunkel)</button></div>' +
+        settingsFields() + '<button type="button" class="pill big ghost-danger" data-act="logout">Dieses Gerät abmelden</button>' +
         '<p class="muted small">Version ' + VERSION + (state.snap ? ' · ' + esc(serverLabel()) + ' · Stand ' + hhmm(state.snap.generated) : '') + '</p>';
     }
     if (state.modal === 'import') {
@@ -1118,9 +1268,8 @@
     var clock = document.getElementById('hm-clock');
     if (clock) clock.innerHTML = pad(now.getHours()) + ':' + pad(now.getMinutes());
     var date = document.getElementById('hm-date');
-    if (date && date.innerHTML !== esc(longDate(now).toUpperCase())) render();
-    var night = now.getHours() >= 22 || now.getHours() < 6;
-    document.body.className = night ? 'night' : '';
+    if (date && date.innerHTML !== esc(longDate(now))) render();
+    applyBodyClass();
   }
 
   var toastTimer = null;
@@ -1204,11 +1353,13 @@
     var removed = inboxId ? removeInboxLocal(inboxId) : null;
     state.snap.todos.push(tmp);
     if (list) state.packForm = { title: '', who: f.who, due: '', list: 'pack' };
-    else state.form = { title: '', who: f.who, due: '' };
+    else state.form = { title: '', who: f.who, due: '', time: '' };
     if (state.modal === 'add' || state.modal === 'add-pack') { state.modal = null; renderModal(); }
     blurActive();
     saveSnap();
+    if (tmp.due && f.time && timeSupported()) tmp.time = f.time;
     var payload = { title: title, who: tmp.who, due: tmp.due };
+    if (tmp.time) payload.time = tmp.time;
     if (list) payload.list = list;
     if (inboxId) payload.inbox_id = inboxId;
     api('todo_add', payload, function (err, t) {
@@ -1257,7 +1408,7 @@
     var f = findTodo(id);
     if (!f) return;
     if (id.indexOf('tmp-') === 0) { toast('Wird noch gespeichert …'); return; }
-    state.editForm = { id: id, title: f.todo.title, who: f.todo.who || '', due: f.todo.due || '', list: f.todo.list || '' };
+    state.editForm = { id: id, title: f.todo.title, who: f.todo.who || '', due: f.todo.due || '', time: f.todo.time || '', list: f.todo.list || '' };
     state.modal = 'edit';
     renderModal();
   }
@@ -1274,6 +1425,8 @@
     if (title !== f.todo.title) fields.title = title;
     if (e.who !== (f.todo.who || '')) fields.who = e.who;
     if (e.due !== (f.todo.due || '')) fields.due = e.due;
+    var newTime = e.due ? (e.time || '') : '';
+    if (timeSupported() && newTime !== (f.todo.time || '')) fields.time = newTime;
     for (var k in fields) if (fields.hasOwnProperty(k)) { patchTodo(e.id, fields); return; }
   }
 
@@ -1325,7 +1478,7 @@
   }
 
   function closeModal() {
-    if (state.form.inboxId) state.form = { title: '', who: '', due: '' };
+    if (state.form.inboxId) state.form = { title: '', who: '', due: '', time: '' };
     state.editForm = null;
     state.modal = null;
     blurActive();
@@ -1350,7 +1503,7 @@
   function inboxToTodo(id) {
     var it = findInbox(id);
     if (!it) return;
-    state.form = { title: todoTitleFor(it), who: '', due: analyzeInbox(it).due, inboxId: id };
+    state.form = { title: todoTitleFor(it), who: '', due: analyzeInbox(it).due, time: '', inboxId: id };
     state.modal = 'add';
     renderModal();
   }
@@ -1416,6 +1569,7 @@
     else if (act === 'overdue-today') overdueToToday();
     else if (act === 'delete') deleteTodo(id);
     else if (act === 'logout') logout();
+    else if (act === 'theme') { lsSet(LS_THEME, t.getAttribute('data-val') === 'graphite' ? 'graphite' : 'plum'); applyBodyClass(); renderModal(); }
     else if (act === 'edit-move') {
       var mv = state.editForm;
       if (mv && mv.list !== 'pack' && serverOutdated()) toast('Server-Skript veraltet – siehe Hinweis auf der Packliste');
@@ -1429,10 +1583,14 @@
       var editId = state.editForm && state.editForm.id;
       if (editId && deleteTodo(editId)) closeModal();
     }
-    else if (act === 'form-who' || act === 'form-due') {
+    else if (act === 'form-who' || act === 'form-due' || act === 'form-time') {
       var formEl = closest(t, 'data-form', ev.currentTarget);
       syncFormFromDom(formEl);
-      formFor(formEl)[act === 'form-who' ? 'who' : 'due'] = t.getAttribute('data-val');
+      var fs = formFor(formEl);
+      var val = t.getAttribute('data-val');
+      if (act === 'form-who') fs.who = val;
+      if (act === 'form-due') { fs.due = val; if (!val) fs.time = ''; } // ohne Datum keine Uhrzeit
+      if (act === 'form-time') { fs.time = val; if (val && !fs.due) fs.due = todayKey(); } // Uhrzeit ohne Datum = heute
       if (state.modal && document.getElementById('modal-root').contains(t)) renderModal(); else render();
     }
   }
@@ -1455,6 +1613,11 @@
     var field = ev.target.getAttribute && ev.target.getAttribute('data-field');
     if (field === 'title') formFor(ev.target).title = ev.target.value;
     if (field === 'due' && ev.target.value) formFor(ev.target).due = ev.target.value;
+    if (field === 'time' && ev.target.value) {
+      var ft = formFor(ev.target);
+      ft.time = ev.target.value.slice(0, 5);
+      if (!ft.due) ft.due = todayKey();
+    }
   }
 
   function onSubmit(ev) {
@@ -1545,7 +1708,7 @@
     weatherInfo: weatherInfo, esc: esc, VERSION: VERSION,
     findDate: findDate, analyzeInbox: analyzeInbox, todoTitleFor: todoTitleFor, relTime: relTime,
     buildMatchers: buildMatchers, eventPeople: eventPeople, stripNames: stripNames, statusFor: statusFor,
-    dutyFor: dutyFor, peopleDay: peopleDay, groupPack: groupPack, validApiUrl: validApiUrl, safeMailLink: safeMailLink
+    dutyFor: dutyFor, peopleDay: peopleDay, groupPack: groupPack, dayLanes: dayLanes, dayRange: dayRange, validApiUrl: validApiUrl, safeMailLink: safeMailLink
   };
 
   if (!window.HM_NO_BOOT) {
