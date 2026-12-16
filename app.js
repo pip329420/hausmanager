@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.6.0';
+  var VERSION = '0.7.0';
   var REFRESH_MS = 5 * 60 * 1000;
   var LS_CONFIG = 'hm.config';
   var LS_SNAPSHOT = 'hm.snapshot';
@@ -396,6 +396,41 @@
     return '';
   }
 
+  /**
+   * Sucht eine Startzeit im Text: "um 9.40 Uhr", "14:30", "ab 14 Uhr". Gibt "HH:MM" oder "" zurück.
+   * Fristen ("bis 12 Uhr", "spätestens 10 Uhr") und Datumsangaben ("15.01.") zählen nicht.
+   */
+  function findTime(text) {
+    var t = String(text || '').toLowerCase();
+    var re = /(^|[^\d.:])(\d{1,2})(?:([:.])(\d{2}))?(\s*uhr)?(?![\d])/g;
+    var m;
+    while ((m = re.exec(t))) {
+      var h = +m[2], mi = m[4] ? +m[4] : 0, sep = m[3], uhr = !!m[5];
+      if (!sep && !uhr) continue;
+      var after = t.charAt(m.index + m[0].length);
+      var before = t.slice(Math.max(0, m.index - 16), m.index + m[1].length);
+      if (sep === '.' && !uhr && (after === '.' || !/(um|ab|gegen|von)\s*$/.test(before))) continue;
+      if (/(bis|spätestens|bis spätestens)\s*(zum\s*)?$/.test(before)) continue;
+      if (h > 23 || mi > 59) continue;
+      return pad(h) + ':' + pad(mi);
+    }
+    return '';
+  }
+
+  /** Vorschlag für den Termin-Titel: kurz, ohne "Erinnerung:", vor "am 15.01." abgeschnitten. */
+  function eventTitleFor(it) {
+    var base = String(it.text || '').replace(/^\s+|\s+$/g, '');
+    if (!base || it.source === 'mail') base = String(it.title || '');
+    base = base.split('\n')[0]
+      .replace(/^(erinnerung|hinweis|info|achtung)\s*:\s*/i, '')
+      .replace(/\s+(am|um|ab|vom|bis)\s+(\d|heute|morgen|übermorgen|nächste|montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag).*$/i, '')
+      .replace(/[\s.:!,;–-]+$/, '');
+    if (base.length > 60) base = base.slice(0, 57) + '…';
+    var label = { kita: 'Kita', arzt: 'Kinderarzt' }[it.source];
+    if (label && base.toLowerCase().indexOf(label.toLowerCase()) < 0) base = label + ': ' + base;
+    return base;
+  }
+
   /** Auswertung eines Eingangs-Eintrags für die Anzeige. */
   function analyzeInbox(it) {
     var all = (it.title || '') + '\n' + (it.text || '');
@@ -405,7 +440,8 @@
       due: due,
       action: /(mitbring|mitgeb|abgeb|unterschreib|anmeld|rückmeld|zurückmeld|bezahl|überweis|nicht vergessen|bitte|frist|bis zum|bis spätestens)/.test(lower),
       closure: /(geschlossen|schließ|schliess|seminartag|teamtag|konzeptionstag|fortbildungstag|streik|bleibt zu|notbetreuung|verkürzt)/.test(lower),
-      needsApp: it.source === 'kita' && !due
+      needsApp: it.source === 'kita' && !due,
+      time: findTime(all)
     };
   }
 
@@ -505,6 +541,7 @@
     title_missing: 'Bitte einen Titel eingeben',
     not_found: 'Eintrag nicht mehr vorhanden',
     busy: 'Gerade beschäftigt, bitte gleich nochmal',
+    bad_date: 'Datum oder Uhrzeit ungültig',
     server_error: 'Fehler im Server-Skript'
   };
   function errorText(code) { return ERRORS[code] || ('Fehler: ' + code); }
@@ -551,6 +588,7 @@
     packForm: { title: '', who: '', due: '', list: 'pack' },
     importList: '', // '' = To-dos, 'pack' = Packliste
     editForm: null, // {id, title, who, due} während der Bearbeiten-Dialog offen ist
+    eventForm: null, // {title, who, due, time, minutes, note, inboxId} für "Als Termin"
     pendingRender: false
   };
   var bootDay = dayKey(new Date());
@@ -559,6 +597,7 @@
   function todayKey() { return dayKey(new Date()); }
   function nowHHMM() { var d = new Date(); return pad(d.getHours()) + ':' + pad(d.getMinutes()); }
   function timeSupported() { return !!(state.snap && state.snap.timeSupport); }
+  function eventSupported() { return !!(state.snap && state.snap.eventSupport); }
   function members() { return (state.snap && state.snap.members) || []; }
   function aliases() { return (state.snap && state.snap.aliases) || {}; }
   function matchers() { return buildMatchers(members(), aliases()); }
@@ -614,7 +653,7 @@
   function serverLabel() {
     var s = state.snap && state.snap.server;
     if (!s) return 'Server alt (vor 0.4.1)';
-    return 'Server: Api ' + (s.api || 'alt') + ' · Store ' + (s.store || 'alt') + ' · Inbox ' + (s.inbox || 'alt');
+    return 'Server: Api ' + (s.api || 'alt') + ' · Store ' + (s.store || 'alt') + ' · Inbox ' + (s.inbox || 'alt') + ' · Sources ' + (s.sources || 'alt');
   }
 
   function packOpen() {
@@ -998,6 +1037,52 @@
     return h;
   }
 
+  /** Formular "Als Termin": Titel, Für wen, Tag, Uhrzeit oder ganztägig, Dauer, Notiz. */
+  function eventFormHtml(today, f) {
+    var m = members();
+    var h = '<form class="add-form" data-form="event" autocomplete="off">';
+    h += '<div class="from-inbox">' + icon('calendar') + 'Wird im Google Kalender angelegt; die Nachricht gilt danach als erledigt</div>';
+    h += '<input class="text-input" data-field="title" maxlength="200" placeholder="Titel des Termins" value="' + esc(f.title) + '">';
+    h += '<div class="form-label">Für wen</div><div class="pill-row">';
+    h += '<button type="button" class="pill small' + (f.who === '' ? ' active' : '') + '" data-act="form-who" data-val="">Alle</button>';
+    for (var i = 0; i < m.length; i++) {
+      h += '<button type="button" class="pill small' + (f.who === m[i] ? ' active' : '') + '" data-act="form-who" data-val="' + esc(m[i]) + '">' + esc(m[i]) + '</button>';
+    }
+    h += '</div><div class="form-label">Tag</div><div class="pill-row">';
+    var opts = [[today, 'Heute'], [addDaysKey(today, 1), 'Morgen'], [nextWeekday(today, 6), 'Samstag'], [nextWeekday(today, 1), 'Nächster Montag']];
+    var matched = false;
+    for (var j = 0; j < opts.length; j++) {
+      var on = f.due === opts[j][0];
+      if (on) matched = true;
+      h += '<button type="button" class="pill small' + (on ? ' active' : '') + '" data-act="form-due" data-val="' + opts[j][0] + '">' + opts[j][1] + '</button>';
+    }
+    h += '<input type="date" class="date-input' + (!matched && f.due ? ' active' : '') + '" data-field="due" value="' + esc(matched ? '' : f.due) + '" aria-label="Datum wählen">';
+    h += '</div><div class="form-label">Uhrzeit</div><div class="pill-row">';
+    h += '<button type="button" class="pill small' + (!f.time ? ' active' : '') + '" data-act="form-time" data-val="">Ganztägig</button>';
+    h += '<input type="time" class="date-input' + (f.time ? ' active' : '') + '" data-field="time" value="' + esc(f.time) + '" aria-label="Uhrzeit wählen">';
+    h += '</div>';
+    if (f.time) {
+      h += '<div class="form-label">Dauer</div><div class="pill-row">';
+      var durs = [[30, '30 Min.'], [60, '1 Std.'], [120, '2 Std.']];
+      for (var k = 0; k < durs.length; k++) {
+        h += '<button type="button" class="pill small' + (f.minutes === durs[k][0] ? ' active' : '') + '" data-act="form-dur" data-val="' + durs[k][0] + '">' + durs[k][1] + '</button>';
+      }
+      h += '</div>';
+    }
+    h += '<div class="form-label">Notiz</div><textarea class="text-input note" data-field="note" maxlength="1000">' + esc(f.note) + '</textarea>';
+    h += '<button type="submit" class="pill solid big">' + icon('calendar') + 'Termin anlegen</button>';
+    h += '</form>';
+    return h;
+  }
+
+  /** Name der Person vorne in den Titel, damit Farben und "Wer macht was" greifen. */
+  function eventTitleWithWho(title, who) {
+    if (!who) return title;
+    var ms = buildMatchers([who], aliases());
+    if (eventPeople({ title: title, note: '', kind: 'family' }, ms).length) return title;
+    return who + ' ' + title;
+  }
+
   function dueFieldsHtml(today, f) {
     var h = '<div class="form-label">Wann</div><div class="pill-row">';
     var opts = [['', 'Ohne Datum'], [today, 'Heute'], [addDaysKey(today, 1), 'Morgen'], [nextWeekday(today, 6), 'Samstag'], [nextWeekday(today, 1), 'Nächster Montag']];
@@ -1114,14 +1199,16 @@
     var chips = '';
     if (a.due) {
       var near = Math.abs(diffDays(today, a.due)) < 7;
-      chips += '<span class="chip today">' + icon('calendar') + esc(relDay(a.due, today)) + (near ? ' · ' + esc(shortDate(a.due)) : '') + '</span>';
+      chips += '<span class="chip today">' + icon('calendar') + esc(relDay(a.due, today)) + (near ? ' · ' + esc(shortDate(a.due)) : '') + (a.time ? ' · ' + esc(a.time) : '') + '</span>';
     }
     if (a.closure) chips += '<span class="chip overdue">Betreuung: zu oder kürzer</span>';
     if (a.action) chips += '<span class="chip">Aufgabe?</span>';
     if (chips) h += '<div class="inbox-chips">' + chips + '</div>';
     if (a.needsApp) h += '<div class="hint">' + icon('external') + 'Datum und Details stehen nur in LiveKid</div>';
     h += '<div class="inbox-actions">';
-    h += '<button class="pill small dark" data-act="inbox-todo" data-id="' + esc(it.id) + '">' + icon('plus') + 'Als To-do</button>';
+    var asEvent = a.closure || !!a.time; // Schließtag oder Uhrzeit: eher ein Termin
+    h += '<button class="pill small' + (asEvent ? '' : ' dark') + '" data-act="inbox-todo" data-id="' + esc(it.id) + '">' + icon('plus') + 'Als To-do</button>';
+    h += '<button class="pill small' + (asEvent ? ' dark' : '') + '" data-act="inbox-event" data-id="' + esc(it.id) + '">' + icon('calendar') + 'Als Termin</button>';
     h += '<button class="pill small" data-act="inbox-done" data-id="' + esc(it.id) + '">' + icon('check') + 'Erledigt</button>';
     var link = safeMailLink(it.link);
     if (link) h += '<a class="pill small" href="' + esc(link) + '" target="_blank" rel="noopener noreferrer">' + icon('external') + 'In Gmail</a>';
@@ -1237,6 +1324,7 @@
     var title = '', body = '';
     if (state.modal === 'add') { title = 'Neues To-do'; body = addFormHtml(today, true, state.form); }
     if (state.modal === 'add-pack') { title = 'Auf die Packliste'; body = addFormHtml(today, true, state.packForm); }
+    if (state.modal === 'add-event' && state.eventForm) { title = 'Als Termin eintragen'; body = eventFormHtml(today, state.eventForm); }
     if (state.modal === 'edit' && state.editForm) { title = state.editForm.list === 'pack' ? 'Packliste bearbeiten' : 'To-do bearbeiten'; body = addFormHtml(today, true, state.editForm); }
     if (state.modal === 'settings') {
       title = 'Einstellungen';
@@ -1258,7 +1346,7 @@
       '<div class="modal-head"><h2>' + esc(title) + '</h2><button class="icon-btn" data-act="close-modal" aria-label="Schließen">' + icon('close') + '</button></div>' +
       body + '</div>';
     var first = root.querySelector('input,textarea');
-    if (first && state.modal !== 'settings' && state.modal !== 'edit') { try { first.focus(); } catch (e) { /* iOS fokussiert nur nach Tipp */ } }
+    if (first && state.modal !== 'settings' && state.modal !== 'edit' && state.modal !== 'add-event') { try { first.focus(); } catch (e) { /* iOS fokussiert nur nach Tipp */ } }
   }
 
   function tick() {
@@ -1478,6 +1566,7 @@
   }
 
   function closeModal() {
+    state.eventForm = null;
     if (state.form.inboxId) state.form = { title: '', who: '', due: '', time: '' };
     state.editForm = null;
     state.modal = null;
@@ -1506,6 +1595,67 @@
     state.form = { title: todoTitleFor(it), who: '', due: analyzeInbox(it).due, time: '', inboxId: id };
     state.modal = 'add';
     renderModal();
+  }
+
+  function inboxToEvent(id) {
+    var it = findInbox(id);
+    if (!it) return;
+    if (!eventSupported()) { toast('Erst nach dem Update des Server-Skripts (Sources.gs, Api.gs, appsscript.json)'); return; }
+    var a = analyzeInbox(it);
+    state.eventForm = { title: eventTitleFor(it), who: '', due: a.due || todayKey(), time: a.time, minutes: 60,
+      note: String(it.text || it.title || '').slice(0, 1000), inboxId: id };
+    state.modal = 'add-event';
+    renderModal();
+  }
+
+  function addEvent() {
+    var f = state.eventForm;
+    if (!f) return;
+    var title = eventTitleWithWho((f.title || '').replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, ''), f.who);
+    if (!title) { toast(errorText('title_missing')); return; }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(f.due)) { toast(errorText('bad_date')); return; }
+    var tmp = { id: 'tmp-' + Date.now(), title: title, kind: 'family', location: '', note: f.note || '', startDate: f.due, endDate: f.due, allDay: !f.time };
+    if (f.time) {
+      var d = parseKey(f.due);
+      var hm = f.time.split(':');
+      tmp.start = new Date(d.getFullYear(), d.getMonth(), d.getDate(), +hm[0], +hm[1]).getTime();
+      tmp.end = tmp.start + f.minutes * 60000;
+      tmp.endDate = dayKey(new Date(tmp.end - 1));
+    }
+    var payload = { title: title, date: f.due, time: f.time || '', minutes: f.minutes, note: f.note || '', inboxId: f.inboxId || '' };
+    var removed = f.inboxId ? removeInboxLocal(f.inboxId) : null;
+    state.snap.events.push(tmp);
+    sortEvents(state.snap.events);
+    state.eventForm = null;
+    state.modal = null;
+    renderModal();
+    blurActive();
+    saveSnap();
+    api('event_add', payload, function (err, ev) {
+      var list = state.snap.events;
+      var idx = -1;
+      for (var i = 0; i < list.length; i++) if (list[i].id === tmp.id) idx = i;
+      if (err) {
+        if (idx > -1) list.splice(idx, 1);
+        if (removed) inboxItems().splice(removed.index, 0, removed.item);
+        saveSnap();
+        toast(errorText(err));
+        return;
+      }
+      if (idx > -1) { if (ev) list[idx] = ev; else list.splice(idx, 1); }
+      saveSnap();
+      toast('Im Kalender eingetragen');
+      if (payload.inboxId) api('inbox_update', { ids: [payload.inboxId], status: 'erledigt' }, function (e2) { if (e2) load(false); });
+    });
+  }
+
+  /** Gleiche Reihenfolge wie der Server: Tag, ganztägig zuerst, dann Startzeit. */
+  function sortEvents(list) {
+    list.sort(function (a, b) {
+      if (a.startDate !== b.startDate) return a.startDate < b.startDate ? -1 : 1;
+      if (a.allDay !== b.allDay) return a.allDay ? -1 : 1;
+      return (a.start || 0) - (b.start || 0);
+    });
   }
 
   function inboxDone(ids) {
@@ -1553,6 +1703,7 @@
     else if (act === 'pack-clear') packBulk('clear');
     else if (act === 'close-modal') closeModal();
     else if (act === 'inbox-todo') inboxToTodo(id);
+    else if (act === 'inbox-event') inboxToEvent(id);
     else if (act === 'inbox-done') inboxDone([id]);
     else if (act === 'inbox-filter') { state.inboxFilter = t.getAttribute('data-val'); render(); }
     else if (act === 'inbox-all') {
@@ -1583,6 +1734,9 @@
       var editId = state.editForm && state.editForm.id;
       if (editId && deleteTodo(editId)) closeModal();
     }
+    else if (act === 'form-dur') {
+      if (state.eventForm) { syncFormFromDom(closest(t, 'data-form', ev.currentTarget)); state.eventForm.minutes = +t.getAttribute('data-val') || 60; renderModal(); }
+    }
     else if (act === 'form-who' || act === 'form-due' || act === 'form-time') {
       var formEl = closest(t, 'data-form', ev.currentTarget);
       syncFormFromDom(formEl);
@@ -1600,6 +1754,7 @@
     var form = el && closest(el, 'data-form', document.body);
     if (form && form.getAttribute('data-form') === 'edit' && state.editForm) return state.editForm;
     if (form && form.getAttribute('data-form') === 'pack') return state.packForm;
+    if (form && form.getAttribute('data-form') === 'event' && state.eventForm) return state.eventForm;
     return state.form;
   }
 
@@ -1607,16 +1762,21 @@
     if (!form) return;
     var title = form.querySelector('[data-field="title"]');
     if (title) formFor(form).title = title.value;
+    var note = form.querySelector('[data-field="note"]');
+    if (note) formFor(form).note = note.value;
   }
 
   function onInput(ev) {
     var field = ev.target.getAttribute && ev.target.getAttribute('data-field');
     if (field === 'title') formFor(ev.target).title = ev.target.value;
+    if (field === 'note') formFor(ev.target).note = ev.target.value;
     if (field === 'due' && ev.target.value) formFor(ev.target).due = ev.target.value;
     if (field === 'time' && ev.target.value) {
       var ft = formFor(ev.target);
+      var hadTime = !!ft.time;
       ft.time = ev.target.value.slice(0, 5);
       if (!ft.due) ft.due = todayKey();
+      if (ft === state.eventForm && !hadTime) { syncFormFromDom(closest(ev.target, 'data-form', document.body)); renderModal(); } // Dauer einblenden
     }
   }
 
@@ -1630,6 +1790,7 @@
     if (kind === 'edit') { syncFormFromDom(form); saveEdit(); }
     if (kind === 'settings') saveSettings(form);
     if (kind === 'import') importText(form);
+    if (kind === 'event') { syncFormFromDom(form); addEvent(); }
   }
 
   function saveSettings(form) {
@@ -1706,7 +1867,7 @@
     relDay: relDay, nextWeekday: nextWeekday, eventsOn: eventsOn, eventTimeLabel: eventTimeLabel,
     nextTimedEvent: nextTimedEvent, todoBucket: todoBucket, groupTodos: groupTodos,
     weatherInfo: weatherInfo, esc: esc, VERSION: VERSION,
-    findDate: findDate, analyzeInbox: analyzeInbox, todoTitleFor: todoTitleFor, relTime: relTime,
+    findDate: findDate, findTime: findTime, eventTitleFor: eventTitleFor, analyzeInbox: analyzeInbox, todoTitleFor: todoTitleFor, relTime: relTime,
     buildMatchers: buildMatchers, eventPeople: eventPeople, stripNames: stripNames, statusFor: statusFor,
     dutyFor: dutyFor, peopleDay: peopleDay, groupPack: groupPack, dayLanes: dayLanes, dayRange: dayRange, validApiUrl: validApiUrl, safeMailLink: safeMailLink
   };

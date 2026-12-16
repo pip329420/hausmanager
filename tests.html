@@ -155,6 +155,20 @@
   var mixed = H.groupTodos([{ id: 'a', title: 'x', due: '', done: false, created: 1 }].concat(packs), '2026-12-02', '');
   eq('To-dos ohne Packliste', mixed.nodate.length + mixed.done.length, 1);
 
+  // Uhrzeit im Text (für "Als Termin")
+  eq('Zeit: um 9.40 Uhr', H.findTime('Vorsorgeuntersuchung am 15.01.2027 um 9.40 Uhr.'), '09:40');
+  eq('Zeit: 14:30', H.findTime('Treffen 14:30 am Spielplatz'), '14:30');
+  eq('Zeit: ab 14 Uhr', H.findTime('Sommerfest ab 14 Uhr'), '14:00');
+  eq('Zeit: Frist zählt nicht', H.findTime('Bitte bis 12 Uhr anmelden'), '');
+  eq('Zeit: spätestens zählt nicht', H.findTime('spätestens 10:00 abgeben'), '');
+  eq('Zeit: Datum ist keine Uhrzeit', H.findTime('Seminartag am 15.01. und 3.2.27'), '');
+  eq('Zeit: Zahl ohne Uhr zählt nicht', H.findTime('Gruppe 3 trifft sich'), '');
+  eq('Zeit: Frist, dann Termin', H.findTime('bis 10 Uhr anmelden, Beginn 15 Uhr'), '15:00');
+  eq('Termin-Titel Praxis', H.eventTitleFor({ source: 'arzt', title: 'Praxis-Info', text: 'Erinnerung: Vorsorgeuntersuchung am 15.01.2027 um 9.40 Uhr.' }), 'Kinderarzt: Vorsorgeuntersuchung');
+  eq('Termin-Titel Kita', H.eventTitleFor({ source: 'kita', title: 'Gruppe', text: 'Seminartag in Februar 27' }), 'Kita: Seminartag in Februar 27');
+  eq('Termin-Titel ohne Wochentag', H.eventTitleFor({ source: 'kita', title: 'x', text: 'Elternabend am Donnerstag um 19:30 Uhr.' }), 'Kita: Elternabend');
+  eq('Analyse liefert Uhrzeit', H.analyzeInbox({ source: 'kita', title: 'x', text: 'Elternabend morgen um 19:30 Uhr', time: Date.now() }).time, '19:30');
+
   // Tagesleiste
   function tev(id, h1, m1, h2, m2) {
     return { id: id, title: id, allDay: false, start: new Date(2026, 11, 2, h1, m1).getTime(), end: new Date(2026, 11, 2, h2, m2).getTime(), startDate: '2026-12-02', endDate: '2026-12-02', kind: 'family' };
