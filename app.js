@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.8.1';
+  var VERSION = '0.8.2';
   var REFRESH_MS = 5 * 60 * 1000;
   var LS_CONFIG = 'hm.config';
   var LS_SNAPSHOT = 'hm.snapshot';
@@ -424,6 +424,47 @@
       return pad(h) + ':' + pad(mi);
     }
     return '';
+  }
+
+  // Wörter, die in fast jedem Familientermin vorkommen und darum nichts über Gleichheit sagen
+  var SIMILAR_STOP = /^(kita|krippe|kindergarten|kinderarzt|praxis|termin|termine|heute|morgen|übermorgen|bitte|alle|eltern|kinder|kind|nicht|eine|einen|einem|einer|dieser|diese|dieses|wird|werden|sind|haben|findet|statt|wieder|gruppe|gruppenraum|abholen|bringen|bringt|holt|montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag|januar|februar|märz|april|juni|juli|august|september|oktober|november|dezember|erinnerung|info|hinweis|liebe|lieben|euch|ihre|ihren|unser|unsere|nächste|nächsten|woche)$/;
+  function similarWords(title, ms) {
+    var t = (ms && ms.length ? stripNames(title, ms) : String(title || '')).toLowerCase();
+    var parts = t.split(/[^a-zäöüß]+/);
+    var out = [];
+    for (var i = 0; i < parts.length; i++) if (parts[i].length >= 4 && !SIMILAR_STOP.test(parts[i]) && out.indexOf(parts[i]) < 0) out.push(parts[i]);
+    return out;
+  }
+  /**
+   * Termine im Kalender, die dem geplanten wohl entsprechen (Dubletten-Warnung bei "Als Termin").
+   * Treffer: gemeinsames aussagekräftiges Wort im Titel (auch an anderem Tag, z. B. falsch erkanntes Datum)
+   * oder derselbe Tag mit derselben Uhrzeit. Gesucht wird von gestern bis 90 Tage voraus; höchstens 2 Treffer.
+   */
+  function similarEvents(events, title, due, time, today, ms) {
+    var words = similarWords(title, ms);
+    var from = addDaysKey(today, -1), to = addDaysKey(today, 90);
+    var hits = [];
+    for (var i = 0; i < (events || []).length; i++) {
+      var e = events[i];
+      if (e.kind === 'holiday' || e.endDate < from || e.startDate > to) continue;
+      var ew = similarWords(e.title, ms);
+      var shared = 0;
+      for (var j = 0; j < ew.length; j++) {
+        for (var k = 0; k < words.length; k++) {
+          // gleicher Wortanfang reicht ("Elternabend" ~ "Elternabends", "Vorsorge" ~ "Vorsorgeuntersuchung")
+          var a = ew[j], b = words[k], n = Math.min(a.length, b.length, 8);
+          if (n >= 5 ? a.slice(0, n) === b.slice(0, n) : a === b) { shared++; break; }
+        }
+      }
+      var sameDay = !!due && e.startDate <= due && e.endDate >= due;
+      var sameTime = sameDay && !!time && !e.allDay && hhmm(e.start) === time;
+      if (!shared && !sameTime) continue;
+      hits.push({ e: e, score: shared * 2 + (sameDay ? 3 : 0) + (sameTime ? 2 : 0), dist: Math.abs(diffDays(due || today, e.startDate)) });
+    }
+    hits.sort(function (x, y) { return y.score - x.score || x.dist - y.dist || x.e.start - y.e.start; });
+    var out = [];
+    for (var h = 0; h < hits.length && h < 2; h++) out.push(hits[h].e);
+    return out;
   }
 
   /** Vorschlag für den Termin-Titel: kurz, ohne "Erinnerung:", vor "am 15.01." abgeschnitten. */
@@ -1093,6 +1134,7 @@
     var h = '<form class="add-form" data-form="event" autocomplete="off">';
     h += '<div class="from-inbox">' + icon('calendar') + 'Wird im Google Kalender angelegt; die Nachricht gilt danach als erledigt</div>';
     h += '<input class="text-input" data-field="title" maxlength="200" placeholder="Titel des Termins" value="' + esc(f.title) + '">';
+    h += '<div id="similar-box">' + similarHtml(today, f) + '</div>';
     h += '<div class="form-label">Für wen</div><div class="pill-row">';
     h += '<button type="button" class="pill small' + (f.who === '' ? ' active' : '') + '" data-act="form-who" data-val="">Alle</button>';
     for (var i = 0; i < m.length; i++) {
@@ -1123,6 +1165,22 @@
     h += '<button type="submit" class="pill solid big">' + icon('calendar') + 'Termin anlegen</button>';
     h += '</form>';
     return h;
+  }
+
+  /** Hinweis im Dialog "Als Termin", wenn ein passender Termin schon im Kalender steht. */
+  function similarHtml(today, f) {
+    var list = similarEvents(state.snap ? state.snap.events : [], f.title, f.due, f.time, today, matchers());
+    if (!list.length) return '';
+    var h = '<div class="similar" role="status">' + icon('calendar') + '<div><b>Steht vielleicht schon im Kalender:</b>';
+    for (var i = 0; i < list.length; i++) {
+      var e = list[i];
+      h += '<div>' + esc(e.title) + ' · ' + esc(relDay(e.startDate, today)) + (e.allDay ? '' : ', ' + esc(hhmm(e.start))) + '</div>';
+    }
+    return h + '<div class="similar-hint">Dann einfach schließen und die Nachricht als erledigt markieren.</div></div></div>';
+  }
+  function refreshSimilar() {
+    var box = document.getElementById('similar-box');
+    if (box && state.eventForm) box.innerHTML = similarHtml(todayKey(), state.eventForm);
   }
 
   /** Name der Person vorne in den Titel, damit Farben und "Wer macht was" greifen. */
@@ -1837,6 +1895,8 @@
       if (!ft.due) ft.due = todayKey();
       if (ft === state.eventForm && !hadTime) { syncFormFromDom(closest(ev.target, 'data-form', document.body)); renderModal(); } // Dauer einblenden
     }
+    // Dubletten-Hinweis beim Tippen aktualisieren, ohne den Dialog neu zu zeichnen (Fokus bleibt)
+    if ((field === 'title' || field === 'due' || field === 'time') && formFor(ev.target) === state.eventForm) refreshSimilar();
   }
 
   function onSubmit(ev) {
@@ -1929,7 +1989,7 @@
     weatherInfo: weatherInfo, esc: esc, VERSION: VERSION,
     findDate: findDate, findTime: findTime, eventTitleFor: eventTitleFor, analyzeInbox: analyzeInbox, todoTitleFor: todoTitleFor, relTime: relTime,
     buildMatchers: buildMatchers, eventPeople: eventPeople, stripNames: stripNames, statusFor: statusFor,
-    dutyFor: dutyFor, peopleDay: peopleDay, groupPack: groupPack, dayLanes: dayLanes, dayRange: dayRange, labelRoom: labelRoom, statusHeadline: statusHeadline, isNightTheme: isNightTheme, validApiUrl: validApiUrl, safeMailLink: safeMailLink
+    dutyFor: dutyFor, peopleDay: peopleDay, groupPack: groupPack, dayLanes: dayLanes, dayRange: dayRange, similarEvents: similarEvents, labelRoom: labelRoom, statusHeadline: statusHeadline, isNightTheme: isNightTheme, validApiUrl: validApiUrl, safeMailLink: safeMailLink
   };
 
   if (!window.HM_NO_BOOT) {

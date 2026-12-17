@@ -265,6 +265,12 @@ button:focus-visible, [tabindex]:focus-visible { outline: none; box-shadow: 0 0 
 .pill.small.dark { background: #2a1d22; color: #fbf6ee; border-color: #2a1d22; }
 a.pill { text-decoration: none; color: inherit; }
 .from-inbox { font-size: 14px; color: #64554b; background: #ede4d4; border-radius: 10px; padding: 8px 12px; margin-bottom: 12px; }
+.similar { display: -webkit-flex; display: flex; -webkit-align-items: flex-start; align-items: flex-start; margin-top: 12px; padding: 12px; border-radius: 10px; background: #fbecc0; color: #4a3800; font-size: 16px; line-height: 1.4; }
+.similar .ic { -webkit-flex: none; flex: none; width: 18px; height: 18px; margin: 2px 10px 0 0; }
+.similar b { font-weight: 600; display: block; margin-bottom: 2px; }
+.similar-hint { margin-top: 4px; font-size: 14px; color: #6b5510; }
+.theme-night .similar { background: rgba(244,200,74,.16); color: #f6dc8c; }
+.theme-night .similar-hint { color: #d9c27a; }
 .from-inbox .ic { width: 16px; height: 16px; margin: -2px 8px 0 0; }
 .nav-count { position: absolute; top: 2px; right: 6px; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px; background: #F4C84A; color: #3d2c00; font-size: 14px; font-weight: 600; font-style: normal; line-height: 22px; text-align: center; font-variant-numeric: tabular-nums; }
 

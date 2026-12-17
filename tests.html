@@ -183,6 +183,20 @@
   eq('Tagesleiste mit Platz für Beschriftung: abwechselnd', H.dayLanes(dense, '2026-12-02', 7, 21, 12, 22, 2).items.map(function (x) { return x.lane; }), [0, 1, 0]);
   var dense4 = [tev('p', 15, 30, 16, 0), tev('k', 16, 0, 17, 0), tev('q', 17, 30, 18, 0), tev('r', 19, 30, 20, 0)];
   eq('Tagesleiste voll: fällt auf freie Balken zurück', H.dayLanes(dense4, '2026-12-02', 7, 21, 12, 22, 2).items.map(function (x) { return x.lane; }), [0, 1, 0, 1]);
+  // Dubletten-Warnung bei "Als Termin"
+  function sev(title, day, h, allDay) {
+    var d = '2026-12-' + day;
+    return { id: title, title: title, allDay: !!allDay, start: new Date(2026, 11, +day, h || 0, 30).getTime(), end: new Date(2026, 11, +day, (h || 0) + 1, 30).getTime(), startDate: d, endDate: d, kind: 'family' };
+  }
+  var cal = [sev('Elternabend Krippe', '02', 19), sev('Eva Zahnarzt', '05', 8), sev('Weihnachtsfeier Kita', '18', 15), sev('Max Büro', '03', 0, true)];
+  var tt = function (list) { return list.map(function (e) { return e.title; }); };
+  eq('Ähnlich: anderes Datum, gleiches Wort', tt(H.similarEvents(cal, 'Kita: Elternabend', '2026-12-03', '19:30', '2026-12-02', ms)), ['Elternabend Krippe']);
+  eq('Ähnlich: Wortanfang reicht', tt(H.similarEvents(cal, 'Kita: Weihnachtsfeiern', '', '', '2026-12-02', ms)), ['Weihnachtsfeier Kita']);
+  eq('Ähnlich: Name und "Kita" zählen nicht', tt(H.similarEvents(cal, 'Max Kita Info', '2026-12-04', '', '2026-12-02', ms)), []);
+  eq('Ähnlich: gleicher Tag und gleiche Uhrzeit', tt(H.similarEvents(cal, 'Kontrolle', '2026-12-05', '08:30', '2026-12-02', ms)), ['Eva Zahnarzt']);
+  eq('Ähnlich: nichts Passendes', tt(H.similarEvents(cal, 'Kinderarzt: Vorsorgeuntersuchung', '2026-12-10', '09:40', '2026-12-02', ms)), []);
+  eq('Ähnlich: Vergangenes zählt nicht', tt(H.similarEvents([sev('Elternabend Krippe', '02', 19)], 'Elternabend', '', '', '2026-12-10', ms)), []);
+
   eq('Tagesleiste spät: bleibt im Bereich', H.dayLanes([tev('z', 20, 45, 21, 0)], '2026-12-02', 7, 21, 12).items[0].left + 12 <= 100.0001, true);
   eq('Tagesleiste Bereich Standard', H.dayRange([tev('a', 9, 0, 10, 0)], '2026-12-02'), { start: 7, end: 21 });
   eq('Tagesleiste Bereich früh und spät', H.dayRange([tev('f', 5, 30, 6, 0), tev('s', 21, 0, 22, 30)], '2026-12-02'), { start: 5, end: 23 });
