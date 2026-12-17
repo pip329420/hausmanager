@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.8.0';
+  var VERSION = '0.8.1';
   var REFRESH_MS = 5 * 60 * 1000;
   var LS_CONFIG = 'hm.config';
   var LS_SNAPSHOT = 'hm.snapshot';
@@ -164,7 +164,7 @@
    * Überlappende Termine landen in getrennten Spuren (untereinander).
    * Rückgabe: { items: [{ e, left, width, lane }], lanes: Anzahl }
    */
-  function dayLanes(events, key, startH, endH, minPct) {
+  function dayLanes(events, key, startH, endH, minPct, labelPct, maxLanes) {
     var d = parseKey(key);
     var t0 = new Date(d.getFullYear(), d.getMonth(), d.getDate(), startH).getTime();
     var t1 = new Date(d.getFullYear(), d.getMonth(), d.getDate(), endH).getTime();
@@ -172,7 +172,9 @@
     var timed = [];
     for (var i = 0; i < list.length; i++) if (!list[i].allDay) timed.push(list[i]);
     timed.sort(function (a, b) { return a.start - b.start; });
-    var laneEnd = [];
+    var laneEnd = [];  // Ende des Balkens je Spur
+    var labelEnd = []; // Ende der Beschriftung je Spur (mindestens labelPct breit)
+    var maxL = maxLanes || 99;
     var items = [];
     for (var j = 0; j < timed.length; j++) {
       var e = timed[j];
@@ -183,9 +185,13 @@
       var minMs = (t1 - t0) * (minPct || 0) / 100;
       var vs = s, ve = Math.max(en, s + minMs);
       if (ve > t1) { vs = Math.max(t0, t1 - (ve - vs)); ve = t1; }
-      var lane = 0;
-      while (lane < laneEnd.length && laneEnd[lane] > vs) lane++;
+      // Bevorzugt eine Spur, in der die Beschriftung des Vorgängers Platz hat (auch eine neue, solange maxLanes reicht);
+      // sonst die erste Spur, in der wenigstens der Balken frei ist.
+      var lane = -1, l;
+      for (l = 0; l < maxL && lane < 0; l++) if (l >= laneEnd.length || labelEnd[l] <= vs) lane = l;
+      if (lane < 0) { lane = 0; while (lane < laneEnd.length && laneEnd[lane] > vs) lane++; }
       laneEnd[lane] = Math.max(ve, vs + 1);
+      labelEnd[lane] = Math.max(laneEnd[lane], vs + (t1 - t0) * (labelPct || 0) / 100);
       items.push({ e: e, left: (vs - t0) / (t1 - t0) * 100, width: (ve - vs) / (t1 - t0) * 100, lane: lane });
     }
     return { items: items, lanes: laneEnd.length };
@@ -882,8 +888,9 @@
     if (bands) h += '<div class="tl-allday">' + bands + '</div>';
 
     var range = dayRange(events, key);
-    var lay = dayLanes(events, key, range.start, range.end, 12);
     var MAX_LANES = window.innerHeight < 900 ? 2 : 3; // iPad quer: zwei Spuren, sonst passt die Seite nicht
+    // Termine so auf die Spuren verteilen, dass Beschriftungen möglichst nicht abgeschnitten werden
+    var lay = dayLanes(events, key, range.start, range.end, 12, 22, MAX_LANES);
     var hidden = 0;
     var nowMs = now.getTime();
     if (lay.items.length) {

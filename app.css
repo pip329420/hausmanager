@@ -305,6 +305,8 @@ a.pill { text-decoration: none; color: inherit; }
 /* ---------- iPad quer und kleinere Bildschirme ---------- */
 @media (max-width: 1100px) {
   .page { padding: 20px 24px 16px; }
+  /* Unterseiten scrollen: unten Platz für die schwebende Navigation (52 + 2×4 + 20 Abstand + 16) */
+  .page:not(.view-home) { padding-bottom: 104px; }
   .stand { margin-top: 12px; }
   .card-head { margin-bottom: 8px; }
   .tl-allday { margin-bottom: 8px; }
@@ -332,13 +334,21 @@ a.pill { text-decoration: none; color: inherit; }
   .page { padding: 20px 16px 112px; }
   .card-head { margin-bottom: 12px; }
   .todo-layout { display: block; }
+  /* Handy: erst der Tagesplan, dann To-dos, dann Wetter und Folgetage.
+     .col-main löst sich auf, damit seine Karten einzeln einsortiert werden können. */
   .grid, .col-main { -webkit-flex-direction: column; flex-direction: column; }
-  .col-side { margin: 0 0 16px; -webkit-order: -1; order: -1; } /* Handy: To-dos zuerst */
-  .row-bottom { display: block; margin-top: 16px; }
+  .col-main { display: contents; }
+  .timeline-card { -webkit-order: 1; order: 1; }
+  .col-side { margin: 16px 0 0; -webkit-order: 2; order: 2; }
+  .row-bottom { -webkit-order: 3; order: 3; display: block; margin-top: 16px; }
   .weather-card { margin-bottom: 16px; }
-  .day-row { margin: 0 -8px; -webkit-flex-wrap: wrap; flex-wrap: wrap; }
-  .day-card { -webkit-flex: none; flex: none; width: calc(50% - 16px); margin: 0 8px 16px; }
+  /* Folgetage untereinander, Titel umbrechen statt kürzen */
+  .day-row { display: block; margin: 0; }
+  .day-card { width: auto; margin: 0 0 12px; }
   .day-row .day-card:nth-child(3), .day-row .day-card:nth-child(4) { display: block; }
+  .day-head { margin-bottom: 8px; }
+  .day-list li { height: auto; min-height: 28px; line-height: 1.375; padding: 4px 0; }
+  .dl-title { white-space: normal; overflow: visible; }
   .todo-form-col { width: auto; margin: 0 0 16px; }
   .cal-cell { width: 100%; }
   .inbox-item { width: calc(100% - 16px); }
