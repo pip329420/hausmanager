@@ -223,17 +223,24 @@ button:focus-visible, [tabindex]:focus-visible { outline: none; box-shadow: 0 0 
 .people { padding-left: 16px; min-width: 0; -webkit-flex-shrink: 1; flex-shrink: 1; max-width: 66%; }
 .people .label { text-align: right; }
 .people-row { display: -webkit-flex; display: flex; -webkit-flex-wrap: wrap; flex-wrap: wrap; -webkit-justify-content: flex-end; justify-content: flex-end; margin-top: 8px; }
-.person-pill { display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; min-width: 0; max-width: 100%; padding: 8px 16px 8px 8px; margin: 0 0 8px 8px; border-radius: 16px; background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.14); }
-.person-pill .avatar { margin-right: 12px; -webkit-flex-shrink: 0; flex-shrink: 0; }
-.person-body { min-width: 0; }
-.person-top { display: -webkit-flex; display: flex; -webkit-flex-wrap: wrap; flex-wrap: wrap; -webkit-align-items: center; align-items: center; }
-.person-top b { font-size: 18px; font-weight: 600; margin-right: 8px; }
-.status-chip { display: -webkit-inline-flex; display: inline-flex; -webkit-align-items: center; align-items: center; height: 28px; padding: 0 8px 0 6px; margin: 2px 4px 2px 0; border-radius: 6px; font-size: 16px; font-weight: 500; background: rgba(255,255,255,.14); color: #fbf6ee; white-space: nowrap; }
-.status-chip .ic { width: 16px; height: 16px; margin-right: 4px; }
-.status-chip.duty { background: #F4C84A; color: #3d2c00; }
-.person-sub { margin-top: 2px; max-width: 260px; font-size: 16px; color: rgba(251,246,238,.75); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.person-sub b { color: #fbf6ee; font-weight: 500; margin-right: 4px; font-variant-numeric: tabular-nums; }
-.more-count { color: rgba(251,246,238,.8); margin-left: 4px; }
+.person-pill { display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; min-width: 0; max-width: 100%; padding: 8px; margin: 0 0 8px 8px; border-radius: 16px; background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.14); }
+.person-pill .avatar { -webkit-flex-shrink: 0; flex-shrink: 0; }
+/* Symbole statt Text (Legende unter Einstellungen) */
+.syms { display: -webkit-flex; display: flex; -webkit-flex-wrap: wrap; flex-wrap: wrap; -webkit-align-items: center; align-items: center; min-width: 0; margin: -2px 0 -2px 8px; }
+.sym { display: -webkit-inline-flex; display: inline-flex; -webkit-align-items: center; align-items: center; -webkit-justify-content: center; justify-content: center; height: 32px; min-width: 32px; padding: 0 7px; margin: 2px 4px 2px 0; border-radius: 8px; background: rgba(255,255,255,.14); color: #fbf6ee; white-space: nowrap; }
+.sym .ic { width: 18px; height: 18px; }
+.sym b { margin-left: 4px; font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.sym.duty { background: #F4C84A; color: #3d2c00; }
+.people-side { display: none; }
+/* Legende in den Einstellungen */
+.avatar.small { width: 28px; height: 28px; line-height: 28px; font-size: 14px; border-radius: 14px; margin-right: 8px; vertical-align: middle; }
+.legend-row { display: -webkit-flex; display: flex; -webkit-flex-wrap: wrap; flex-wrap: wrap; }
+.legend-item { display: -webkit-inline-flex; display: inline-flex; -webkit-align-items: center; align-items: center; margin: 0 16px 8px 0; }
+.legend-list li { display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; min-height: 40px; }
+.legend-list .sym { margin-right: 12px; background: #ede4d4; color: #2a1d22; }
+.legend-list .sym.duty { background: #F4C84A; color: #3d2c00; }
+.theme-night .legend-list .sym { background: #3b2230; color: #f3e9ea; }
+.theme-night .legend-list .sym.duty { background: #F4C84A; color: #3d2c00; }
 .import-btn { margin-top: 16px; width: 100%; -webkit-justify-content: center; justify-content: center; }
 
 /* ---------- Formulare ---------- */
@@ -329,9 +336,8 @@ a.pill { text-decoration: none; color: inherit; }
   /* iPad quer: Personen in einer Zeile neben der Überschrift; lange Angaben werden in der Pille gekürzt */
   .people { max-width: 60%; }
   .people-row { -webkit-flex-wrap: nowrap; flex-wrap: nowrap; }
-  .person-pill { -webkit-flex-shrink: 1; flex-shrink: 1; }
-  .person-top { -webkit-flex-wrap: nowrap; flex-wrap: nowrap; overflow: hidden; }
-}
+  .person-pill { -webkit-flex-shrink: 1; flex-shrink: 1; padding: 6px; }
+  }
 @media (min-width: 1101px) {
   .day-row .day-card:nth-child(4) { display: none; }
 }
@@ -342,11 +348,11 @@ a.pill { text-decoration: none; color: inherit; }
   .todo-layout { display: block; }
   /* Handy: erst der Tagesplan, dann To-dos, dann Wetter und Folgetage.
      .col-main löst sich auf, damit seine Karten einzeln einsortiert werden können. */
-  .grid, .col-main { -webkit-flex-direction: column; flex-direction: column; }
+  .grid { -webkit-flex-direction: row; flex-direction: row; -webkit-flex-wrap: wrap; flex-wrap: wrap; -webkit-align-items: flex-start; align-items: flex-start; }
   .col-main { display: contents; }
-  .timeline-card { -webkit-order: 1; order: 1; }
-  .col-side { margin: 16px 0 0; -webkit-order: 2; order: 2; }
-  .row-bottom { -webkit-order: 3; order: 3; display: block; margin-top: 16px; }
+  .timeline-card { -webkit-order: 1; order: 1; -webkit-flex: 1; flex: 1; min-width: 0; }
+  .col-side { margin: 16px 0 0; -webkit-order: 2; order: 2; width: 100%; -webkit-flex: none; flex: none; }
+  .row-bottom { -webkit-order: 3; order: 3; display: block; margin-top: 16px; width: 100%; }
   .weather-card { margin-bottom: 16px; }
   /* Folgetage untereinander, Titel umbrechen statt kürzen */
   .day-row { display: block; margin: 0; }
@@ -359,10 +365,15 @@ a.pill { text-decoration: none; color: inherit; }
   .cal-cell { width: 100%; }
   .inbox-item { width: calc(100% - 16px); }
   .status { display: block; }
-  .people { padding: 16px 0 0; max-width: none; }
-  .people .label { text-align: left; }
-  .people-row { -webkit-justify-content: flex-start; justify-content: flex-start; }
-  .person-pill { margin: 0 8px 8px 0; }
+  /* Handy: "Wer macht was" steht als schmale Spalte neben der Karte "Heute" (siehe .grid unten) */
+  .status .people { display: none; }
+  .people-side { display: block; -webkit-order: 0; order: 0; width: 92px; -webkit-flex: none; flex: none; margin-right: 12px; padding: 0; max-width: none; }
+  .people-side .label { display: none; }
+  .people-side .people-row { display: block; margin: 0; }
+  /* Kreis oben, Symbole darunter (zwei pro Zeile) */
+  .people-side .person-pill { display: block; margin: 0 0 8px; padding: 6px; }
+  .people-side .syms { margin: 4px 0 0; }
+  .people-side .sym { margin: 2px 4px 0 0; padding: 0 6px; }
   .status-actions { padding: 16px 0 0; }
   .status-actions .pill { margin: 0 8px 0 0; }
 }
@@ -375,6 +386,7 @@ a.pill { text-decoration: none; color: inherit; }
   .headline { font-size: 28px; }
   .subline { font-size: 18px; }
   .tl, .tl-allday, .tl-more { display: none; }
+  .timeline-card .card-meta { display: none; } /* Datum steht schon oben links */
   .tl-list { display: block; }
   .nav-item { padding: 0 16px; font-size: 14px; }
   .nav-item .ic { margin-right: 0; }
@@ -405,9 +417,9 @@ a.pill { text-decoration: none; color: inherit; }
    Dieselbe Pflaume, nur dunkel – Karten heben sich deutlich vom Grund ab.
    ====================================================================== */
 body.theme-night { background-color: #140a10; background-image: radial-gradient(ellipse at 60% 20%, #2e1621 0%, #1c0e15 50%, #10080c 100%); color: #f3e9ea; }
-.theme-night .label.light, .theme-night .muted-light, .theme-night .subline, .theme-night .weather-pill span, .theme-night .person-sub, .theme-night .loading-block, .theme-night .stand { color: #c9b4bb; }
-.theme-night .subline b, .theme-night .person-sub b, .theme-night .hour b, .theme-night .hour .ic { color: #f3e9ea; }
-.theme-night .more-count, .theme-night .hour, .theme-night .glass-card .card-head, .theme-night .glass-card .card-meta { color: #b8a2aa; }
+.theme-night .label.light, .theme-night .muted-light, .theme-night .subline, .theme-night .weather-pill span, .theme-night .loading-block, .theme-night .stand { color: #c9b4bb; }
+.theme-night .subline b, .theme-night .hour b, .theme-night .hour .ic { color: #f3e9ea; }
+.theme-night .hour, .theme-night .glass-card .card-head, .theme-night .glass-card .card-meta { color: #b8a2aa; }
 .theme-night .glass, .theme-night .glass-card, .theme-night .person-pill { background: #26131d; border-color: rgba(255,255,255,.08); }
 .theme-night .round-btn { color: #f3e9ea; }
 .theme-night .badge, .theme-night .pill.solid, .theme-night .pill.active, .theme-night .nav-item.active { background: #f3e9ea; color: #1c0e15; border-color: #f3e9ea; }
@@ -436,8 +448,8 @@ body.theme-night { background-color: #140a10; background-image: radial-gradient(
 /* Personenpunkte sind für Creme dunkel gewählt – auf dunklem Grund aufhellen */
 .theme-night .agenda .pdot, .theme-night .day-list .pdot, .theme-night .tl-band .pdot, .theme-night .chip.who i { -webkit-filter: brightness(1.7) saturate(.9); filter: brightness(1.7) saturate(.9); }
 .theme-night .text-input { background: #24121b; color: #f3e9ea; border-color: rgba(255,255,255,.12); }
-.theme-night .status-chip { background: #3b2230; color: #f3e9ea; }
-.theme-night .status-chip.duty { background: #F4C84A; color: #3d2c00; }
+.theme-night .sym { background: #3b2230; color: #f3e9ea; }
+.theme-night .sym.duty { background: #F4C84A; color: #3d2c00; }
 .theme-night .bottom-nav, .theme-night .fab { background: rgba(30,15,22,.95); border-color: rgba(255,255,255,.1); color: #f3e9ea; }
 .theme-night .nav-item { color: #c9b4bb; }
 .theme-night .modal-backdrop { background: rgba(0,0,0,.6); }

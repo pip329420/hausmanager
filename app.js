@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.8.2';
+  var VERSION = '0.9.0';
   var REFRESH_MS = 5 * 60 * 1000;
   var LS_CONFIG = 'hm.config';
   var LS_SNAPSHOT = 'hm.snapshot';
@@ -21,8 +21,9 @@
   var MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
   // Personenfarben: hell für Flächen (Avatar, Balken), dunkel ("ink") für Punkte und Kanten auf Creme.
   // Gelb gehört keiner Person – es steht nur für "jetzt" und Hinweise.
-  var AVATAR_COLORS = ['#EE9B5E', '#8FD3B6', '#9DB4F0', '#E58BA0', '#B9C3CC', '#C7A8E8'];
-  var MEMBER_INKS = ['#B55F22', '#23845A', '#3F62C4', '#B4446A', '#5F6E7C', '#7A52B3'];
+  // Reihenfolge wie in der Einstellung `personen`: 3. Person Rosa, 4. Person Blau (Wunsch der Familie).
+  var AVATAR_COLORS = ['#EE9B5E', '#8FD3B6', '#E58BA0', '#9DB4F0', '#B9C3CC', '#C7A8E8'];
+  var MEMBER_INKS = ['#B55F22', '#23845A', '#B4446A', '#3F62C4', '#5F6E7C', '#7A52B3'];
 
   // ---------------------------------------------------------------- Hilfen (rein, testbar)
 
@@ -728,7 +729,7 @@
   // ---------------------------------------------------------------- Bausteine
 
   function avatar(name, extra) {
-    return '<span class="avatar ' + (extra || '') + '" style="background:' + memberColor(name) + '">' +
+    return '<span class="avatar ' + (extra || '') + '" style="background:' + memberColor(name) + '" title="' + esc(name) + '">' +
       esc(name.charAt(0).toUpperCase()) + '</span>';
   }
 
@@ -827,7 +828,11 @@
     return h;
   }
 
-  function peopleHtml(now) {
+  /**
+   * "Wer macht was": pro Person nur der farbige Kreis und Symbole (Legende unter Einstellungen).
+   * Status (Büro, Homeoffice, frei …), Bringen/Abholen mit Uhrzeit, Uhr mit Anzahl der noch kommenden Termine.
+   */
+  function peopleHtml(now, cls) {
     var m = members();
     if (!m.length) return '';
     var today = dayKey(now);
@@ -836,31 +841,30 @@
     var people = peopleDay(state.snap.events, m, aliases(), key);
     var nowMs = now.getTime();
 
-    var h = '<div class="people"><div class="label light">Wer macht was · ' + (evening ? 'morgen' : 'heute') + '</div><div class="people-row">';
+    var h = '<div class="people' + (cls ? ' ' + cls : '') + '"><div class="label light">Wer macht was · ' + (evening ? 'morgen' : 'heute') + '</div><div class="people-row">';
     for (var i = 0; i < people.length; i++) {
       var p = people[i];
-      var chips = '';
+      var chips = '', said = [];
       for (var s = 0; s < p.status.length; s++) {
-        chips += '<span class="status-chip">' + icon(p.status[s].icon) + esc(p.status[s].label) + '</span>';
+        var st = p.status[s];
+        chips += '<span class="sym" title="' + esc(st.label) + '">' + icon(st.icon) + '</span>';
+        said.push(st.label);
       }
       for (var d = 0; d < p.duties.length; d++) {
         var du = p.duties[d];
-        chips += '<span class="status-chip duty">' + icon(du.kind) + (du.kind === 'bring' ? 'bringt' : 'holt ab') + (du.time ? ' ' + esc(du.time) : '') + '</span>';
+        var dl = du.kind === 'bring' ? 'bringt' : 'holt ab';
+        chips += '<span class="sym duty" title="' + dl + '">' + icon(du.kind) + (du.time ? '<b>' + esc(du.time) + '</b>' : '') + '</span>';
+        said.push(dl + (du.time ? ' ' + du.time : ''));
       }
       // Termine, die noch nicht vorbei sind (abends: alle von morgen)
-      var upcoming = [];
-      for (var k = 0; k < p.items.length; k++) if (evening || !p.items[k].end || p.items[k].end > nowMs) upcoming.push(p.items[k]);
-      var sub;
-      if (upcoming.length) {
-        sub = '<b>' + esc(upcoming[0].time) + '</b> ' + esc(upcoming[0].title) + (upcoming.length > 1 ? ' <span class="more-count">+' + (upcoming.length - 1) + '</span>' : '');
-      } else if (p.items.length) {
-        sub = 'Termine erledigt';
-      } else {
-        sub = chips ? '' : 'nichts eingetragen';
+      var upcoming = 0;
+      for (var k = 0; k < p.items.length; k++) if (evening || !p.items[k].end || p.items[k].end > nowMs) upcoming++;
+      if (upcoming) {
+        chips += '<span class="sym" title="' + plural(upcoming, 'Termin', 'Termine') + '">' + icon('clock') + '<b>' + upcoming + '</b></span>';
+        said.push(plural(upcoming, 'Termin', 'Termine'));
       }
-      h += '<div class="person-pill" data-act="view" data-view="calendar">' + avatar(p.name) +
-        '<div class="person-body"><div class="person-top"><b>' + esc(p.name) + '</b>' + chips + '</div>' +
-        (sub ? '<div class="person-sub">' + sub + '</div>' : '') + '</div></div>';
+      h += '<div class="person-pill" data-act="view" data-view="calendar" title="' + esc(p.name + (said.length ? ': ' + said.join(', ') : '')) + '">' +
+        avatar(p.name) + (chips ? '<div class="syms">' + chips + '</div>' : '') + '</div>';
     }
     h += '</div></div>';
     return h;
@@ -1064,6 +1068,7 @@
   function homeView(now) {
     var h = statusHtml(now);
     h += '<div class="grid">';
+    h += peopleHtml(now, 'people-side'); // nur Handy: neben der Karte "Heute"
     h += '<div class="col-main">' + timelineCard(now) + '<div class="row-bottom">' + weatherCard(now) + dayCards(now) + '</div></div>';
     h += '<div class="col-side">' + todoCard(now) + '</div>';
     h += '</div>';
@@ -1401,6 +1406,23 @@
       settingsFields() + '</div></div>';
   }
 
+  /** Legende für "Wer macht was": Farben der Personen und Bedeutung der Symbole. */
+  function legendHtml() {
+    var m = members();
+    var h = '<div class="legend">';
+    if (m.length) {
+      h += '<div class="form-label">Personen</div><div class="legend-row">';
+      for (var i = 0; i < m.length; i++) h += '<span class="legend-item">' + avatar(m[i], 'small') + esc(m[i]) + '</span>';
+      h += '</div>';
+    }
+    var syms = [['briefcase', 'Büro'], ['home', 'Homeoffice'], ['sun', 'Frei, Urlaub, Ferien'], ['health', 'Krank'], ['car', 'Unterwegs, Dienstreise'],
+      ['bring', 'Bringt (mit Uhrzeit)'], ['pick', 'Holt ab (mit Uhrzeit)'], ['clock', 'Termine mit Uhrzeit (Anzahl)'], ['calendar', 'Sonstiger ganztägiger Eintrag']];
+    h += '<div class="form-label">Symbole bei „Wer macht was“</div><ul class="legend-list">';
+    for (var j = 0; j < syms.length; j++) h += '<li><span class="sym' + (syms[j][0] === 'bring' || syms[j][0] === 'pick' ? ' duty' : '') + '">' + icon(syms[j][0]) + '</span>' + esc(syms[j][1]) + '</li>';
+    h += '</ul><p class="muted small">Erkannt werden Wörter im Kalendertitel, z. B. „Philipp Büro“, „Lau HO“, „Mama holt ab“. Antippen einer Person öffnet den Kalender.</p></div>';
+    return h;
+  }
+
   function settingsFields() {
     var c = lsGet(LS_CONFIG) || {};
     return '<form data-form="settings" autocomplete="off">' +
@@ -1450,7 +1472,7 @@
     if (state.modal === 'edit' && state.editForm) { title = state.editForm.list === 'pack' ? 'Packliste bearbeiten' : 'To-do bearbeiten'; body = addFormHtml(today, true, state.editForm); }
     if (state.modal === 'settings') {
       title = 'Einstellungen';
-      body = settingsFields() + '<button type="button" class="pill big ghost-danger" data-act="logout">Dieses Gerät abmelden</button>' +
+      body = legendHtml() + settingsFields() + '<button type="button" class="pill big ghost-danger" data-act="logout">Dieses Gerät abmelden</button>' +
         '<p class="muted small">Version ' + VERSION + (state.snap ? ' · ' + esc(serverLabel()) + ' · Stand ' + hhmm(state.snap.generated) : '') + '</p>';
     }
     if (state.modal === 'import') {
