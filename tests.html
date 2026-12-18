@@ -183,6 +183,27 @@
   eq('Tagesleiste mit Platz für Beschriftung: abwechselnd', H.dayLanes(dense, '2026-12-02', 7, 21, 12, 22, 2).items.map(function (x) { return x.lane; }), [0, 1, 0]);
   var dense4 = [tev('p', 15, 30, 16, 0), tev('k', 16, 0, 17, 0), tev('q', 17, 30, 18, 0), tev('r', 19, 30, 20, 0)];
   eq('Tagesleiste voll: fällt auf freie Balken zurück', H.dayLanes(dense4, '2026-12-02', 7, 21, 12, 22, 2).items.map(function (x) { return x.lane; }), [0, 1, 0, 1]);
+  // Einkauf
+  var shop = [
+    { id: 'a', title: 'Milch', cat: 'milch', done: false },
+    { id: 'b', title: 'Äpfel', cat: 'obst', done: true },
+    { id: 'c', title: 'Bananen', cat: 'obst', done: false },
+    { id: 'd', title: 'Kerzen', cat: '', done: true },
+    { id: 'e', title: 'Hafermilch', cat: 'milch', done: true }
+  ];
+  var gs = H.groupShop(shop, '');
+  eq('Einkauf: zu kaufen in Laufreihenfolge', gs.need.map(function (t) { return t.title; }), ['Bananen', 'Milch']);
+  eq('Einkauf: Kategorien, unbekannt = Sonstiges', gs.cats.map(function (c) { return c.key; }), ['obst', 'milch', 'sonst']);
+  eq('Einkauf: in der Kategorie alphabetisch', gs.cats[0].items.map(function (t) { return t.title; }), ['Äpfel', 'Bananen']);
+  eq('Einkauf: Suche nach Namensteil', H.groupShop(shop, ' MILCH ').cats[0].items.map(function (t) { return t.title; }), ['Hafermilch', 'Milch']);
+  eq('Einkauf: gleicher Name, andere Schreibweise', H.shopFind(shop, '  milch ').id, 'a');
+  eq('Einkauf: kein Treffer', H.shopFind(shop, 'Milchreis'), null);
+  eq('Einkauf: Kategorie raten (Hafermilch)', H.shopGuessCat('Hafermilch'), 'milch');
+  eq('Einkauf: Kategorie raten (Klopapier)', H.shopGuessCat('klopapier'), 'haushalt');
+  eq('Einkauf: unbekannt bleibt leer', H.shopGuessCat('Batterien'), '');
+  var starter = H.shopStarterItems();
+  eq('Einkauf: Standardartikel ohne Doppelte', starter.length, starter.filter(function (x, i) { return starter.map(function (y) { return y.title; }).indexOf(x.title) === i; }).length);
+
   // Dubletten-Warnung bei "Als Termin"
   function sev(title, day, h, allDay) {
     var d = '2026-12-' + day;

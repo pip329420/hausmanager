@@ -241,6 +241,60 @@ button:focus-visible, [tabindex]:focus-visible { outline: none; box-shadow: 0 0 
 .legend-list .sym.duty { background: #F4C84A; color: #3d2c00; }
 .theme-night .legend-list .sym { background: #3b2230; color: #f3e9ea; }
 .theme-night .legend-list .sym.duty { background: #F4C84A; color: #3d2c00; }
+/* ---------- Listen: Umschalter Einkauf | Packliste ---------- */
+.seg { display: -webkit-inline-flex; display: inline-flex; padding: 2px; border-radius: 14px; background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.14); margin-bottom: 12px; }
+.seg-btn { display: -webkit-inline-flex; display: inline-flex; -webkit-align-items: center; align-items: center; -webkit-justify-content: center; justify-content: center; height: 44px; padding: 0 16px; border-radius: 12px; color: #fbf6ee; font-size: 16px; font-weight: 500; }
+.seg-btn .ic { width: 18px; height: 18px; margin-right: 8px; }
+.seg-btn b { min-width: 24px; height: 24px; margin-left: 8px; padding: 0 6px; border-radius: 12px; background: rgba(255,255,255,.16); font-size: 14px; font-weight: 600; line-height: 24px; text-align: center; font-variant-numeric: tabular-nums; }
+.seg-btn.active { background: #fbf6ee; color: #2a1d22; }
+.seg-btn.active b { background: #F4C84A; color: #3d2c00; }
+
+/* ---------- Einkauf ---------- */
+.shop-search { position: relative; }
+.shop-search > .ic { position: absolute; left: 16px; top: 18px; width: 20px; height: 20px; color: #64554b; pointer-events: none; }
+.shop-search .text-input { height: 56px; padding: 0 52px 0 48px; font-size: 18px; border-radius: 14px; }
+.shop-clear { display: none; position: absolute; right: 6px; top: 6px; width: 44px; height: 44px; border-radius: 10px; color: #64554b; }
+.shop-clear .ic { width: 20px; height: 20px; margin: 12px; }
+.shop-search.has-q .shop-clear { display: block; }
+.shop-edit-hint, .shop-none { margin: 16px 0 0; font-size: 16px; color: rgba(251,246,238,.8); }
+.shop-h { margin: 24px 0 8px; font-size: 18px; font-weight: 500; color: #fbf6ee; }
+.shop-new, .shop-start { margin-top: 16px; }
+.shop-new-title { margin-bottom: 12px; font-size: 18px; font-weight: 500; }
+.shop-new .pill.small .ic { width: 16px; height: 16px; margin-right: 6px; }
+.shop-start-text { font-size: 16px; line-height: 1.5; color: #4a3d36; }
+.shop-start-text b { color: #2a1d22; font-weight: 600; }
+.shop-cats { margin-top: 16px; }
+.shop-cat { margin-bottom: 16px; padding: 16px; }
+.shop-cat .card-head { margin-bottom: 8px; }
+.tiles { display: -webkit-flex; display: flex; -webkit-flex-wrap: wrap; flex-wrap: wrap; margin: 0 -4px; }
+.tile { display: -webkit-flex; display: flex; -webkit-flex-direction: column; flex-direction: column; -webkit-align-items: center; align-items: center; -webkit-justify-content: center; justify-content: center;
+  width: calc(33.333% - 8px); min-height: 60px; margin: 4px; padding: 8px 6px; border-radius: 12px; border: 1px solid rgba(42,29,34,.06);
+  background: #ede4d4; color: #2a1d22; font-size: 16px; font-weight: 500; line-height: 1.25; text-align: center; -webkit-hyphens: auto; hyphens: auto; overflow-wrap: break-word; word-wrap: break-word; }
+.tile span { max-width: 100%; }
+.tile .ic { width: 20px; height: 20px; margin-bottom: 4px; -webkit-flex: none; flex: none; }
+.tile.on { background: #F4C84A; border-color: #e2b53a; color: #3d2c00; }
+.shop-need .tile { min-height: 76px; border-color: transparent; }
+.shop-need .tile .ic { width: 24px; height: 24px; margin-bottom: 6px; }
+.tile.editing { border: 1px dashed rgba(42,29,34,.32); }
+.tile.editing .ic { color: #64554b; }
+.shop-need .tile.editing .ic { color: #3d2c00; }
+@media (min-width: 801px) {
+  .shop-need .tile { width: calc(16.666% - 8px); }
+  .shop-cats { display: -webkit-flex; display: flex; -webkit-flex-wrap: wrap; flex-wrap: wrap; -webkit-align-items: flex-start; align-items: flex-start; margin: 16px -8px 0; }
+  .shop-cat { width: calc(50% - 16px); margin: 0 8px 16px; }
+  .shop-cat .tile { width: calc(25% - 8px); }
+  .shop-search, .shop-new, .shop-start { max-width: 640px; }
+}
+@media (max-width: 800px) {
+  .seg { display: -webkit-flex; display: flex; }
+  .page-head .pill-row .pill:first-child { margin-left: 0; }
+  .seg-btn { -webkit-flex: 1; flex: 1; }
+}
+/* Startseite: Links zu Einkauf und Packliste nebeneinander */
+.list-links { display: -webkit-flex; display: flex; }
+.list-links .pack-link { -webkit-flex: 1; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.list-links .pack-link + .pack-link { margin-left: 8px; }
+
 .import-btn { margin-top: 16px; width: 100%; -webkit-justify-content: center; justify-content: center; }
 
 /* ---------- Formulare ---------- */
@@ -436,6 +490,13 @@ body.theme-night { background-color: #140a10; background-image: radial-gradient(
 .theme-night .warn, .theme-night .group-title.overdue, .theme-night .form-msg { color: #ff9e9e; }
 .theme-night .cal-date.weekend { background: transparent; box-shadow: inset 0 0 0 1px rgba(255,255,255,.16); }
 .theme-night .pill.big.ghost { color: #f3e9ea; border-color: rgba(255,255,255,.16); background: transparent; }
+.theme-night .tile { background: #3b2230; color: #f3e9ea; border-color: rgba(255,255,255,.06); }
+.theme-night .tile.on { background: #F4C84A; color: #3d2c00; border-color: #F4C84A; }
+.theme-night .tile.editing { border-color: rgba(255,255,255,.28); }
+.theme-night .tile.editing .ic, .theme-night .shop-search > .ic, .theme-night .shop-clear { color: #c9b4bb; }
+.theme-night .shop-start-text { color: #d9c7cd; }
+.theme-night .shop-start-text b { color: #f3e9ea; }
+.theme-night .seg-btn.active { background: #f3e9ea; color: #1c0e15; }
 .theme-night .pill.big.ghost-danger { color: #ff9e9e; border-color: rgba(255,158,158,.3); background: transparent; }
 .theme-night .todo, .theme-night .agenda li { border-top-color: rgba(255,255,255,.08); }
 .theme-night .agenda li:first-child, .theme-night .todo:first-child { border-top: 0; }

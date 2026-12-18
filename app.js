@@ -6,10 +6,11 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.9.0';
+  var VERSION = '0.10.0';
   var REFRESH_MS = 5 * 60 * 1000;
   var LS_CONFIG = 'hm.config';
   var LS_SNAPSHOT = 'hm.snapshot';
+  var LS_LIST = 'hm.list'; // zuletzt geöffnete Liste: 'shop' oder 'pack'
   var LS_THEME = 'hm.theme'; // nur noch zum Aufräumen: die Design-Wahl ist seit 0.8 entfallen (Pflaume Nacht schaltet automatisch)
   var DEV_KEY = 'entwicklung-schluessel-0123456789abcdef'; // nur für den lokalen Mock-Server
   // Nur echte Apps-Script-Web-Apps: So kann der Schlüssel nie an eine fremde Adresse gehen.
@@ -158,6 +159,94 @@
       out.push(groups[k]);
     }
     return out;
+  }
+
+  // ---------------------------------------------------------------- Einkauf (rein, testbar)
+
+  /** Kategorien in Laufreihenfolge im Supermarkt: [Schlüssel, Name, Symbol]. */
+  var SHOP_CATS = [
+    ['obst', 'Obst & Gemüse', 'apple'], ['brot', 'Brot & Backwaren', 'bread'], ['milch', 'Milch, Käse & Eier', 'milk'],
+    ['fleisch', 'Fleisch & Fisch', 'fish'], ['vorrat', 'Vorrat', 'jar'], ['getraenke', 'Getränke', 'bottle'],
+    ['tk', 'Tiefkühl', 'snowflake'], ['suess', 'Süßes & Snacks', 'cookie'], ['haushalt', 'Haushalt & Drogerie', 'spray'],
+    ['kind', 'Baby & Kind', 'babybottle'], ['sonst', 'Sonstiges', 'bag']
+  ];
+  /** Startausstattung; wird nur auf Wunsch übernommen und ist danach frei änderbar. */
+  var SHOP_STARTER = {
+    obst: 'Äpfel, Bananen, Trauben, Zitronen, Tomaten, Gurke, Paprika, Karotten, Zucchini, Brokkoli, Salat, Zwiebeln, Knoblauch, Kartoffeln',
+    brot: 'Brot, Brötchen, Toast, Knäckebrot',
+    milch: 'Milch, Butter, Joghurt, Quark, Sahne, Käse, Frischkäse, Eier',
+    fleisch: 'Hähnchen, Hackfleisch, Aufschnitt, Lachs',
+    vorrat: 'Nudeln, Reis, Haferflocken, Müsli, Mehl, Zucker, Salz, Öl, Tomatensoße, Kaffee, Tee, Marmelade',
+    getraenke: 'Wasser, Apfelsaft, Orangensaft',
+    tk: 'Erbsen, Spinat, Fischstäbchen, Pizza, Eis',
+    suess: 'Kekse, Schokolade, Reiswaffeln, Salzstangen',
+    haushalt: 'Klopapier, Küchenrolle, Spülmittel, Spülmaschinentabs, Waschmittel, Müllbeutel, Zahnpasta, Duschgel, Shampoo',
+    kind: 'Windeln, Feuchttücher, Quetschies'
+  };
+  function shopNorm(s) { return String(s || '').toLowerCase().replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, ''); }
+  function shopCatIndex(key) {
+    for (var i = 0; i < SHOP_CATS.length; i++) if (SHOP_CATS[i][0] === key) return i;
+    return SHOP_CATS.length - 1; // unbekannt = Sonstiges
+  }
+  function shopStarterItems() {
+    var out = [];
+    for (var i = 0; i < SHOP_CATS.length; i++) {
+      var list = SHOP_STARTER[SHOP_CATS[i][0]];
+      if (!list) continue;
+      var names = list.split(', ');
+      for (var j = 0; j < names.length; j++) out.push({ title: names[j], cat: SHOP_CATS[i][0] });
+    }
+    return out;
+  }
+  /** Artikel mit genau diesem Namen (Groß/klein egal) oder null. */
+  function shopFind(items, title) {
+    var n = shopNorm(title);
+    for (var i = 0; i < items.length; i++) if (shopNorm(items[i].title) === n) return items[i];
+    return null;
+  }
+  /** Kategorie für einen neuen Artikel: aus der Startausstattung ("Bio-Milch" -> milch), sonst ''. */
+  function shopGuessCat(title) {
+    var n = shopNorm(title);
+    if (!n) return '';
+    var best = '', bestLen = 0;
+    for (var k in SHOP_STARTER) {
+      if (!SHOP_STARTER.hasOwnProperty(k)) continue;
+      var names = SHOP_STARTER[k].toLowerCase().split(', ');
+      for (var i = 0; i < names.length; i++) {
+        var w = names[i];
+        // "milch" in "hafermilch", "äpfel" in "äpfel rot"; kurze Wörter nur als ganzes Wort
+        if (n === w || (w.length >= 4 && n.indexOf(w) >= 0) || (w.length >= 4 && w.indexOf(n) === 0 && n.length >= 4)) {
+          if (w.length > bestLen) { best = k; bestLen = w.length; }
+        }
+      }
+    }
+    return best;
+  }
+  /**
+   * Einkauf aufbereiten. items: Einträge mit list 'shop' (done = gerade nicht auf der Liste).
+   * query filtert nach Namensteil. Rückgabe: { need: [...], cats: [{key, label, icon, items}] }
+   * need nach Kategorie (Laufreihenfolge), dann Name; in den Kategorien alphabetisch.
+   */
+  function groupShop(items, query) {
+    var q = shopNorm(query);
+    var cats = [];
+    for (var i = 0; i < SHOP_CATS.length; i++) cats.push({ key: SHOP_CATS[i][0], label: SHOP_CATS[i][1], icon: SHOP_CATS[i][2], items: [] });
+    var need = [];
+    for (var j = 0; j < items.length; j++) {
+      var t = items[j];
+      if (q && shopNorm(t.title).indexOf(q) < 0) continue;
+      cats[shopCatIndex(t.cat)].items.push(t);
+      if (!t.done) need.push(t);
+    }
+    var byName = function (a, b) { return a.title.localeCompare ? a.title.localeCompare(b.title, 'de') : (a.title < b.title ? -1 : 1); };
+    need.sort(function (a, b) { return shopCatIndex(a.cat) - shopCatIndex(b.cat) || byName(a, b); });
+    var out = [];
+    for (var k = 0; k < cats.length; k++) {
+      if (!cats[k].items.length) continue;
+      cats[k].items.sort(byName);
+      out.push(cats[k]);
+    }
+    return { need: need, cats: out };
   }
 
   /**
@@ -561,6 +650,17 @@
     bring: '<path d="M4 12h15M13 6l6 6-6 6"/>',
     pick: '<path d="M20 12H5M11 6l-6 6 6 6"/>',
     arrowNext: '<path d="M9 6l6 6-6 6"/>',
+    apple: '<path d="M12 7.5c-1.6-1.2-5.5-1.4-6.6 2.2-1 3.3.9 8.8 3.6 9.8 1.2.4 2-.3 3-.3s1.8.7 3 .3c2.7-1 4.6-6.5 3.6-9.8C17.5 6.1 13.6 6.3 12 7.5z"/><path d="M12 7.5c0-2 .8-3.5 2.5-4.5"/>',
+    bread: '<path d="M6 11.5a3.5 3.5 0 0 1 1.5-7h9a3.5 3.5 0 0 1 1.5 7V19a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 19z"/><path d="M10 8.5l-1 2M14.5 8.5l-1 2"/>',
+    milk: '<path d="M8.5 3.5h7v3l2.5 3.5v10a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V10l2.5-3.5z"/><path d="M6 10h12M8.5 6.5h7"/>',
+    fish: '<path d="M3.5 12c3-4.5 9-6 13.5-1.5L20.5 8v8L17 13.5C12.5 18 6.5 16.5 3.5 12z"/><path d="M8 11.2h.01"/>',
+    jar: '<rect x="6" y="8" width="12" height="12.5" rx="2.5"/><path d="M7.5 4h9v4h-9z"/><path d="M6 12.5h12"/>',
+    bottle: '<path d="M10 3.5h4V7l1.5 2.5v10a1.5 1.5 0 0 1-1.5 1.5h-4a1.5 1.5 0 0 1-1.5-1.5v-10L10 7z"/><path d="M8.5 13h7"/>',
+    snowflake: '<path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9"/><path d="M9.5 4.5L12 6.5l2.5-2M9.5 19.5l2.5-2 2.5 2"/>',
+    cookie: '<circle cx="12" cy="12" r="8.5"/><path d="M9 9.5h.01M14.5 8.5h.01M15 14.5h.01M9.5 15h.01M12 12h.01"/>',
+    spray: '<path d="M8.5 9h5l1.5 2.5v8a1.5 1.5 0 0 1-1.5 1.5h-5A1.5 1.5 0 0 1 7 19.5v-8z"/><path d="M10 9V5.5h3.5L17 4v4l-3.5-1.5"/>',
+    babybottle: '<path d="M9 9.5h6v9.5a2 2 0 0 1-2 2h-2a2 2 0 0 1-2-2z"/><path d="M10 9.5V8a2 2 0 0 1 4 0v1.5M12 6V3.5M9 13.5h2.5M9 16.5h2.5"/>',
+    bag: '<path d="M5.5 8h13l-1 12.5h-11z"/><path d="M9 10.5V6.5a3 3 0 0 1 6 0v4"/>',
     suitcase: '<rect x="5.5" y="7" width="13" height="12.5" rx="2.5"/><path d="M9.5 7V4.5h5V7M9.5 10.5v5.5M14.5 10.5v5.5"/><path d="M8.5 21.8h.01M15.5 21.8h.01"/>'
   };
 
@@ -638,6 +738,12 @@
     form: { title: '', who: '', due: '', time: '' },
     packForm: { title: '', who: '', due: '', list: 'pack' },
     importList: '', // '' = To-dos, 'pack' = Packliste
+    lastList: lsGet(LS_LIST) === 'pack' ? 'pack' : 'shop', // Navigationspunkt "Listen" öffnet die zuletzt genutzte Liste
+    shopQuery: '', // Suchfeld im Einkauf
+    shopCat: '', // gewählte Kategorie für einen neuen Artikel ('' = geraten)
+    shopEdit: false, // Bearbeiten-Modus: Antippen öffnet den Artikel statt ihn abzuhaken
+    shopForm: null, // {id, title, cat} im Artikel-Dialog
+    shopBusy: false, // Standardartikel werden gerade übernommen
     editForm: null, // {id, title, who, due} während der Bearbeiten-Dialog offen ist
     eventForm: null, // {title, who, due, time, minutes, note, inboxId} für "Als Termin"
     pendingRender: false
@@ -686,6 +792,25 @@
     for (var i = 0; i < all.length; i++) if (all[i].list === 'pack') out.push(all[i]);
     return out;
   }
+  function shopItems() {
+    var all = (state.snap && state.snap.todos) || [];
+    var out = [];
+    for (var i = 0; i < all.length; i++) if (all[i].list === 'shop') out.push(all[i]);
+    return out;
+  }
+  function shopOpen() {
+    var p = shopItems();
+    var n = 0;
+    for (var i = 0; i < p.length; i++) if (!p[i].done) n++;
+    return n;
+  }
+  /** Einkauf braucht Store.gs ab 0.6 (Liste "shop", Spalte kategorie). */
+  function shopSupported() {
+    var s = state.snap && state.snap.server;
+    if (!s || !s.store) return false;
+    var p = String(s.store).split('.');
+    return (+p[0] || 0) > 0 || (+p[1] || 0) >= 6;
+  }
   /** Altes Server-Skript (vor 0.4) kennt die Packliste nicht und würde Einträge als To-dos speichern. */
   function serverOutdated() { return !!(state.snap && !state.snap.packSupport); }
   /** Skriptdateien, die in Apps Script noch alt sind. */
@@ -694,7 +819,7 @@
     if (!state.snap) return [];
     if (!s) return ['Api.gs', 'Store.gs', 'Inbox.gs']; // zu alt, um es genau zu sagen
     var out = [];
-    if (!s.store || !state.snap.packSupport) out.push('Store.gs');
+    if (!s.store || !state.snap.packSupport || !shopSupported()) out.push('Store.gs');
     if (!s.inbox) out.push('Inbox.gs');
     return out;
   }
@@ -1049,8 +1174,13 @@
     var due = g.overdue.length + g.today.length;
     var h = '<div class="card cream todo-card">';
     h += cardHead('check', 'To-dos', '<button class="mini-link" data-act="view" data-view="todos">Alle' + icon('arrowNext') + '</button>');
-    var nPack = packOpen();
-    if (nPack) h += '<button class="pack-link" data-act="view" data-view="pack">' + icon('suitcase') + 'Packliste · ' + nPack + ' offen</button>';
+    var nShop = shopOpen(), nPack = packOpen();
+    if (nShop || nPack) {
+      h += '<div class="list-links">';
+      if (nShop) h += '<button class="pack-link" data-act="view" data-view="shop">' + icon('bag') + 'Einkauf · ' + nShop + '</button>';
+      if (nPack) h += '<button class="pack-link" data-act="view" data-view="pack">' + icon('suitcase') + 'Packliste · ' + nPack + '</button>';
+      h += '</div>';
+    }
     h += '<div class="todo-summary"><span class="big-num">' + open.length + '</span><span class="muted">offen' + (due ? ' · <b class="warn">' + due + ' fällig</b>' : '') + '</span></div>';
     if (!open.length) {
       h += '<div class="empty">Alles erledigt</div>';
@@ -1268,7 +1398,7 @@
     var open = packOpen();
     var done = items.length - open;
     var headline = !items.length ? 'Packliste ist leer' : !open ? 'Alles gepackt' : done + ' von ' + items.length + ' gepackt';
-    var h = '<section class="page-head"><div><div class="label light">Packliste</div><h1 class="headline">' + esc(headline) + '</h1>';
+    var h = '<section class="page-head"><div>' + listTabs('pack') + '<h1 class="headline">' + esc(headline) + '</h1>';
     if (items.length) h += '<div class="progress"><i style="width:' + Math.round(done / items.length * 100) + '%"></i></div>';
     h += '</div>';
     if (items.length) {
@@ -1360,19 +1490,205 @@
     return h;
   }
 
+  /** Umschalter oben unter "Listen": Einkauf | Packliste, jeweils mit Anzahl offener Einträge. */
+  function listTabs(active) {
+    var tabs = [['shop', 'bag', 'Einkauf', shopOpen()], ['pack', 'suitcase', 'Packliste', packOpen()]];
+    var h = '<div class="seg" role="tablist" aria-label="Listen">';
+    for (var i = 0; i < tabs.length; i++) {
+      var on = tabs[i][0] === active;
+      h += '<button class="seg-btn' + (on ? ' active' : '') + '" role="tab" aria-selected="' + on + '" data-act="view" data-view="' + tabs[i][0] + '">' +
+        icon(tabs[i][1]) + tabs[i][2] + (tabs[i][3] ? '<b>' + tabs[i][3] + '</b>' : '') + '</button>';
+    }
+    return h + '</div>';
+  }
+
+  function shopView() {
+    var items = shopItems();
+    var need = shopOpen();
+    var headline = !items.length ? 'Einkaufsliste' : need ? plural(need, 'Artikel', 'Artikel') + ' zu kaufen' : 'Alles eingekauft';
+    var h = '<section class="page-head"><div>' + listTabs('shop') + '<h1 class="headline">' + esc(headline) + '</h1></div>';
+    if (items.length) {
+      h += '<div class="pill-row">';
+      if (need && !state.shopEdit) h += '<button class="pill glass" data-act="shop-done-all">' + icon('check') + 'Einkauf erledigt</button>';
+      h += '<button class="pill glass' + (state.shopEdit ? ' active' : '') + '" data-act="shop-edit-mode" aria-pressed="' + state.shopEdit + '">' +
+        icon(state.shopEdit ? 'check' : 'pencil') + (state.shopEdit ? 'Fertig' : 'Bearbeiten') + '</button>';
+      h += '</div>';
+    }
+    h += '</section>';
+    if (state.snap && !shopSupported()) h += '<div class="card cream outdated">' + icon('cloudOff') + '<div><b>Einkaufsliste noch nicht nutzbar</b><br>' + esc(outdatedText()) + '</div></div>';
+    h += '<form class="shop-search' + (state.shopQuery ? ' has-q' : '') + '" data-form="shop" autocomplete="off">' + icon('plus') +
+      '<input class="text-input" data-field="shopq" maxlength="80" enterkeyhint="done" aria-label="Artikel suchen oder neu eintragen" placeholder="Suchen oder neu eintragen" value="' + esc(state.shopQuery) + '">' +
+      '<button type="button" class="shop-clear" data-act="shop-clear" aria-label="Suche leeren">' + icon('close') + '</button></form>';
+    if (state.shopEdit) h += '<p class="shop-edit-hint">Artikel antippen, um Namen oder Kategorie zu ändern oder ihn zu löschen.</p>';
+    h += '<div id="shop-results">' + shopResultsHtml() + '</div>';
+    return h;
+  }
+
+  function shopTile(t, withCatIcon) {
+    var on = !t.done;
+    var edit = state.shopEdit;
+    var ic = edit ? icon('pencil') : withCatIcon ? icon(SHOP_CATS[shopCatIndex(t.cat)][2]) : on ? icon('check') : '';
+    return '<button class="tile' + (on ? ' on' : '') + (edit ? ' editing' : '') + '" data-act="' + (edit ? 'shop-edit' : 'shop-toggle') + '" data-id="' + esc(t.id) + '"' +
+      (edit ? '' : ' aria-pressed="' + on + '"') + '>' + ic + '<span>' + esc(t.title) + '</span></button>';
+  }
+
+  function shopResultsHtml() {
+    var items = shopItems();
+    var q = state.shopQuery;
+    var g = groupShop(items, q);
+    var h = '';
+    if (shopNorm(q) && !shopFind(items, q)) {
+      var cat = state.shopCat || shopGuessCat(q) || 'sonst';
+      h += '<div class="card cream shop-new"><div class="shop-new-title">„' + esc(q.replace(/^\s+|\s+$/g, '')) + '“ ist neu. In welche Kategorie?</div><div class="pill-row">';
+      for (var c = 0; c < SHOP_CATS.length; c++) {
+        h += '<button type="button" class="pill small' + (SHOP_CATS[c][0] === cat ? ' active' : '') + '" data-act="shop-cat" data-val="' + SHOP_CATS[c][0] + '">' + icon(SHOP_CATS[c][2]) + esc(SHOP_CATS[c][1]) + '</button>';
+      }
+      h += '</div><button type="button" class="pill solid big" data-act="shop-create">' + icon('plus') + 'Anlegen und auf die Liste</button></div>';
+    }
+    if (!items.length && !shopNorm(q)) {
+      var n = shopStarterItems().length;
+      h += '<div class="card cream shop-start"><div class="shop-start-text"><b>Noch keine Artikel</b><br>Mit ' + n + ' üblichen Artikeln in ' + (SHOP_CATS.length - 1) +
+        ' Kategorien starten (Milch, Brot, Äpfel …). Danach eigene ergänzen und Unpassendes löschen. Oder oben einfach den ersten Artikel eintippen.</div>' +
+        '<button class="pill solid big" data-act="shop-starter"' + (state.shopBusy ? ' disabled' : '') + '>' + icon(state.shopBusy ? 'refresh' : 'download', state.shopBusy ? 'spin' : '') +
+        (state.shopBusy ? 'Wird übernommen …' : 'Standardartikel übernehmen') + '</button></div>';
+      return h;
+    }
+    if (g.need.length) {
+      h += '<section class="shop-need"><h2 class="shop-h">Zu kaufen</h2><div class="tiles">';
+      for (var i = 0; i < g.need.length; i++) h += shopTile(g.need[i], true);
+      h += '</div></section>';
+    } else if (!shopNorm(q)) {
+      h += '<p class="shop-none">Nichts auf der Liste. Unten antippen, was fehlt.</p>';
+    }
+    if (g.cats.length) {
+      h += '<div class="shop-cats">';
+      for (var k = 0; k < g.cats.length; k++) {
+        var cg = g.cats[k];
+        h += '<section class="card cream shop-cat">' + cardHead(cg.icon, cg.label) + '<div class="tiles">';
+        for (var x = 0; x < cg.items.length; x++) h += shopTile(cg.items[x], false);
+        h += '</div></section>';
+      }
+      h += '</div>';
+    }
+    return h;
+  }
+
+  /** Suchergebnis neu zeichnen, ohne das Eingabefeld zu ersetzen (Tastatur bleibt offen). */
+  function refreshShopResults() {
+    var box = document.getElementById('shop-results');
+    if (box) box.innerHTML = shopResultsHtml();
+    var form = document.querySelector('.shop-search');
+    if (form) form.className = 'shop-search' + (state.shopQuery ? ' has-q' : '');
+  }
+
+  function shopToggle(id) {
+    if (String(id).indexOf('tmp-') === 0) { toast('Wird noch gespeichert …'); return; }
+    var hadQuery = !!state.shopQuery;
+    state.shopQuery = ''; state.shopCat = '';
+    blurActive();
+    toggleTodo(id);
+    if (hadQuery) window.scrollTo(0, 0);
+  }
+
+  /** Neuen Artikel anlegen oder, falls es ihn schon gibt, auf die Liste setzen. */
+  function shopCreate() {
+    var title = String(state.shopQuery || '').replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '');
+    if (!title) return;
+    if (!shopSupported()) { toast('Server-Skript veraltet – siehe Hinweis oben'); return; }
+    var have = shopFind(shopItems(), title);
+    if (have) {
+      if (have.done) shopToggle(have.id);
+      else { state.shopQuery = ''; blurActive(); render(); toast('„' + have.title + '“ steht schon auf der Liste'); }
+      return;
+    }
+    var cat = state.shopCat || shopGuessCat(title) || 'sonst';
+    state.shopQuery = ''; state.shopCat = '';
+    blurActive();
+    addTodo({ title: title.charAt(0).toUpperCase() + title.slice(1), who: '', due: '', list: 'shop', cat: cat });
+  }
+
+  function shopDoneAll() {
+    var n = shopOpen();
+    if (!n || !window.confirm(plural(n, 'Artikel', 'Artikel') + ' als eingekauft abhaken? Sie bleiben unten zum erneuten Antippen.')) return;
+    var todos = state.snap.todos;
+    var now = Date.now();
+    for (var i = 0; i < todos.length; i++) if (todos[i].list === 'shop' && !todos[i].done) { todos[i].done = true; todos[i].doneAt = now; }
+    saveSnap();
+    api('list_bulk', { list: 'shop', op: 'check' }, function (err) {
+      if (err) { toast(errorText(err)); load(false); } else toast('Einkauf erledigt');
+    });
+  }
+
+  function shopStarter() {
+    if (state.shopBusy) return;
+    if (!shopSupported()) { toast('Server-Skript veraltet – siehe Hinweis oben'); return; }
+    var have = shopItems();
+    var add = [];
+    var all = shopStarterItems();
+    for (var i = 0; i < all.length; i++) if (!shopFind(have, all[i].title)) add.push(all[i]);
+    if (!add.length) return;
+    state.shopBusy = true;
+    render();
+    api('todo_import', { list: 'shop', items: add }, function (err, res) {
+      state.shopBusy = false;
+      if (err) { render(); toast(errorText(err)); return; }
+      toast(plural(res.count, 'Standardartikel', 'Standardartikel') + ' übernommen');
+      load(false);
+    });
+  }
+
+  function openShopEdit(id) {
+    var f = findTodo(id);
+    if (!f) return;
+    if (id.indexOf('tmp-') === 0) { toast('Wird noch gespeichert …'); return; }
+    state.shopForm = { id: id, title: f.todo.title, cat: SHOP_CATS[shopCatIndex(f.todo.cat)][0] };
+    state.modal = 'shop-edit';
+    renderModal();
+  }
+
+  function shopEditHtml(f) {
+    var h = '<form class="add-form" data-form="shop-edit" autocomplete="off">';
+    h += '<label class="form-label" for="shop-title">Name</label><input id="shop-title" class="text-input" data-field="title" maxlength="80" value="' + esc(f.title) + '">';
+    h += '<div class="form-label">Kategorie</div><div class="pill-row">';
+    for (var c = 0; c < SHOP_CATS.length; c++) {
+      h += '<button type="button" class="pill small' + (SHOP_CATS[c][0] === f.cat ? ' active' : '') + '" data-act="form-cat" data-val="' + SHOP_CATS[c][0] + '">' + icon(SHOP_CATS[c][2]) + esc(SHOP_CATS[c][1]) + '</button>';
+    }
+    h += '</div><div class="pill-row form-actions">';
+    h += '<button type="submit" class="pill solid big">' + icon('check') + 'Speichern</button>';
+    h += '<button type="button" class="pill big ghost-danger" data-act="edit-delete-shop">' + icon('trash') + 'Löschen</button>';
+    return h + '</div></form>';
+  }
+
+  function saveShopEdit() {
+    var e = state.shopForm;
+    if (!e) return;
+    var title = (e.title || '').replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '');
+    if (!title) { toast(errorText('title_missing')); return; }
+    var f = findTodo(e.id);
+    closeModal();
+    if (!f) { toast(errorText('not_found')); return; }
+    var fields = {};
+    if (title !== f.todo.title) fields.title = title;
+    if (e.cat !== (f.todo.cat || '')) fields.cat = e.cat;
+    for (var k in fields) if (fields.hasOwnProperty(k)) { patchTodo(e.id, fields); return; }
+  }
+
   function navHtml() {
     var n = inboxItems().length;
-    var items = [['home', 'home', 'Heute'], ['calendar', 'calendar', 'Kalender'], ['todos', 'list', 'To-dos'], ['pack', 'suitcase', 'Packliste'], ['inbox', 'inbox', 'Eingang']];
+    var items = [['home', 'home', 'Heute'], ['calendar', 'calendar', 'Kalender'], ['todos', 'list', 'To-dos'], [state.lastList, 'bag', 'Listen'], ['inbox', 'inbox', 'Eingang']];
     var h = '<nav class="bottom-nav">';
     for (var i = 0; i < items.length; i++) {
+      var v = items[i][0];
+      var on = state.view === v || (i === 3 && (state.view === 'shop' || state.view === 'pack'));
       // aria-label: am Handy ist die Beschriftung der inaktiven Punkte ausgeblendet
-      h += '<button class="nav-item' + (state.view === items[i][0] ? ' active' : '') + '" data-act="view" data-view="' + items[i][0] + '" aria-label="' + items[i][2] + (items[i][0] === 'inbox' && n ? ', ' + plural(n, 'neue Nachricht', 'neue Nachrichten') : '') + '"' +
-        (state.view === items[i][0] ? ' aria-current="page"' : '') + '>' + icon(items[i][1]) + '<span>' + items[i][2] + '</span>' +
+      h += '<button class="nav-item' + (on ? ' active' : '') + '" data-act="view" data-view="' + v + '" aria-label="' + items[i][2] + (v === 'inbox' && n ? ', ' + plural(n, 'neue Nachricht', 'neue Nachrichten') : '') + '"' +
+        (on ? ' aria-current="page"' : '') + '>' + icon(items[i][1]) + '<span>' + items[i][2] + '</span>' +
         (items[i][0] === 'inbox' && n ? '<i class="nav-count">' + n + '</i>' : '') + '</button>';
     }
     h += '</nav>';
     var pack = state.view === 'pack';
-    h += '<button class="fab glass" data-act="modal" data-modal="' + (pack ? 'add-pack' : 'add') + '" aria-label="' + (pack ? 'Auf die Packliste' : 'To-do hinzufügen') + '">' + icon('plus') + '</button>';
+    if (state.view === 'shop') h += '<button class="fab glass" data-act="shop-focus" aria-label="Artikel eintragen">' + icon('plus') + '</button>';
+    else h += '<button class="fab glass" data-act="modal" data-modal="' + (pack ? 'add-pack' : 'add') + '" aria-label="' + (pack ? 'Auf die Packliste' : 'To-do hinzufügen') + '">' + icon('plus') + '</button>';
     return h;
   }
 
@@ -1448,7 +1764,7 @@
       app.innerHTML = headerHtmlSafe(now) + '<div class="loading-block">' + (state.error ? icon('cloudOff') + esc(errorText(state.error)) : icon('refresh', 'spin') + 'Daten werden geladen …') + '</div>';
       return;
     }
-    var body = state.view === 'calendar' ? calendarView(now) : state.view === 'todos' ? todosView(now) : state.view === 'pack' ? packView(now) :
+    var body = state.view === 'calendar' ? calendarView(now) : state.view === 'todos' ? todosView(now) : state.view === 'pack' ? packView(now) : state.view === 'shop' ? shopView() :
       state.view === 'inbox' ? inboxView(now) : homeView(now);
     app.innerHTML = '<div class="page view-' + state.view + '">' + headerHtml(now) + body + footerStatus() + '</div>' + navHtml();
   }
@@ -1470,6 +1786,7 @@
     if (state.modal === 'add-pack') { title = 'Auf die Packliste'; body = addFormHtml(today, true, state.packForm); }
     if (state.modal === 'add-event' && state.eventForm) { title = 'Als Termin eintragen'; body = eventFormHtml(today, state.eventForm); }
     if (state.modal === 'edit' && state.editForm) { title = state.editForm.list === 'pack' ? 'Packliste bearbeiten' : 'To-do bearbeiten'; body = addFormHtml(today, true, state.editForm); }
+    if (state.modal === 'shop-edit' && state.shopForm) { title = 'Artikel bearbeiten'; body = shopEditHtml(state.shopForm); }
     if (state.modal === 'settings') {
       title = 'Einstellungen';
       body = legendHtml() + settingsFields() + '<button type="button" class="pill big ghost-danger" data-act="logout">Dieses Gerät abmelden</button>' +
@@ -1486,7 +1803,7 @@
       '<div class="modal-head"><h2>' + esc(title) + '</h2><button class="icon-btn" data-act="close-modal" aria-label="Schließen">' + icon('close') + '</button></div>' +
       body + '</div>';
     var first = root.querySelector('input,textarea');
-    if (first && state.modal !== 'settings' && state.modal !== 'edit' && state.modal !== 'add-event') { try { first.focus(); } catch (e) { /* iOS fokussiert nur nach Tipp */ } }
+    if (first && state.modal !== 'settings' && state.modal !== 'edit' && state.modal !== 'add-event' && state.modal !== 'shop-edit') { try { first.focus(); } catch (e) { /* iOS fokussiert nur nach Tipp */ } }
   }
 
   function tick() {
@@ -1574,13 +1891,14 @@
     f = f || state.form;
     var title = (f.title || '').replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '');
     if (!title) { toast(errorText('title_missing')); return; }
-    var list = f.list === 'pack' ? 'pack' : '';
+    var list = f.list === 'pack' || f.list === 'shop' ? f.list : '';
     if (list && serverOutdated()) { toast('Server-Skript veraltet – siehe Hinweis oben'); return; }
-    var tmp = { id: 'tmp-' + Date.now(), title: title, who: f.who, due: list ? '' : f.due, done: false, created: Date.now(), doneAt: 0, source: 'manuell', list: list };
+    var tmp = { id: 'tmp-' + Date.now(), title: title, who: f.who, due: list ? '' : f.due, done: false, created: Date.now(), doneAt: 0, source: 'manuell', list: list, cat: list === 'shop' ? (f.cat || '') : '' };
     var inboxId = f.inboxId || '';
     var removed = inboxId ? removeInboxLocal(inboxId) : null;
     state.snap.todos.push(tmp);
-    if (list) state.packForm = { title: '', who: f.who, due: '', list: 'pack' };
+    if (list === 'pack') state.packForm = { title: '', who: f.who, due: '', list: 'pack' };
+    else if (list === 'shop') { /* Suchfeld wurde schon geleert */ }
     else state.form = { title: '', who: f.who, due: '', time: '' };
     if (state.modal === 'add' || state.modal === 'add-pack') { state.modal = null; renderModal(); }
     blurActive();
@@ -1589,13 +1907,15 @@
     var payload = { title: title, who: tmp.who, due: tmp.due };
     if (tmp.time) payload.time = tmp.time;
     if (list) payload.list = list;
+    if (tmp.cat) payload.cat = tmp.cat;
     if (inboxId) payload.inbox_id = inboxId;
     api('todo_add', payload, function (err, t) {
       var cur = findTodo(tmp.id);
       if (err) {
         if (cur) state.snap.todos.splice(cur.index, 1);
         if (removed) state.snap.inbox.splice(removed.index, 0, removed.item);
-        (list ? state.packForm : state.form).title = title;
+        if (list === 'shop') state.shopQuery = title;
+        else (list ? state.packForm : state.form).title = title;
         saveSnap();
         toast(errorText(err));
       } else {
@@ -1709,6 +2029,7 @@
     state.eventForm = null;
     if (state.form.inboxId) state.form = { title: '', who: '', due: '', time: '' };
     state.editForm = null;
+    state.shopForm = null;
     state.modal = null;
     blurActive();
     renderModal();
@@ -1831,7 +2152,28 @@
     if (!t) return;
     var act = t.getAttribute('data-act');
     var id = t.getAttribute('data-id');
-    if (act === 'view') { state.view = t.getAttribute('data-view'); render(); window.scrollTo(0, 0); }
+    if (act === 'view') {
+      state.view = t.getAttribute('data-view');
+      if (state.view === 'shop' || state.view === 'pack') { state.lastList = state.view; lsSet(LS_LIST, state.view); }
+      if (state.view !== 'shop') state.shopEdit = false;
+      blurActive(); render(); window.scrollTo(0, 0);
+    }
+    else if (act === 'shop-toggle') shopToggle(id);
+    else if (act === 'shop-create') shopCreate();
+    else if (act === 'shop-cat') { state.shopCat = t.getAttribute('data-val'); refreshShopResults(); }
+    else if (act === 'shop-clear') { state.shopQuery = ''; state.shopCat = ''; blurActive(); render(); }
+    else if (act === 'shop-done-all') shopDoneAll();
+    else if (act === 'shop-edit-mode') { state.shopEdit = !state.shopEdit; render(); }
+    else if (act === 'shop-edit') openShopEdit(id);
+    else if (act === 'shop-starter') shopStarter();
+    else if (act === 'shop-focus') { window.scrollTo(0, 0); var si = document.querySelector('[data-field="shopq"]'); if (si) si.focus(); }
+    else if (act === 'form-cat') {
+      if (state.shopForm) { syncFormFromDom(closest(t, 'data-form', ev.currentTarget)); state.shopForm.cat = t.getAttribute('data-val'); renderModal(); }
+    }
+    else if (act === 'edit-delete-shop') {
+      var sid = state.shopForm && state.shopForm.id;
+      if (sid && deleteTodo(sid)) closeModal();
+    }
     else if (act === 'who') { state.who = t.getAttribute('data-who'); state.view = 'todos'; render(); }
     else if (act === 'refresh') load(true);
     else if (act === 'modal') {
@@ -1894,6 +2236,7 @@
     if (form && form.getAttribute('data-form') === 'edit' && state.editForm) return state.editForm;
     if (form && form.getAttribute('data-form') === 'pack') return state.packForm;
     if (form && form.getAttribute('data-form') === 'event' && state.eventForm) return state.eventForm;
+    if (form && form.getAttribute('data-form') === 'shop-edit' && state.shopForm) return state.shopForm;
     return state.form;
   }
 
@@ -1907,6 +2250,7 @@
 
   function onInput(ev) {
     var field = ev.target.getAttribute && ev.target.getAttribute('data-field');
+    if (field === 'shopq') { state.shopQuery = ev.target.value; state.shopCat = ''; refreshShopResults(); return; }
     if (field === 'title') formFor(ev.target).title = ev.target.value;
     if (field === 'note') formFor(ev.target).note = ev.target.value;
     if (field === 'due' && ev.target.value) formFor(ev.target).due = ev.target.value;
@@ -1932,6 +2276,8 @@
     if (kind === 'settings') saveSettings(form);
     if (kind === 'import') importText(form);
     if (kind === 'event') { syncFormFromDom(form); addEvent(); }
+    if (kind === 'shop') shopCreate();
+    if (kind === 'shop-edit') { syncFormFromDom(form); saveShopEdit(); }
   }
 
   function saveSettings(form) {
@@ -2011,7 +2357,7 @@
     weatherInfo: weatherInfo, esc: esc, VERSION: VERSION,
     findDate: findDate, findTime: findTime, eventTitleFor: eventTitleFor, analyzeInbox: analyzeInbox, todoTitleFor: todoTitleFor, relTime: relTime,
     buildMatchers: buildMatchers, eventPeople: eventPeople, stripNames: stripNames, statusFor: statusFor,
-    dutyFor: dutyFor, peopleDay: peopleDay, groupPack: groupPack, dayLanes: dayLanes, dayRange: dayRange, similarEvents: similarEvents, labelRoom: labelRoom, statusHeadline: statusHeadline, isNightTheme: isNightTheme, validApiUrl: validApiUrl, safeMailLink: safeMailLink
+    dutyFor: dutyFor, peopleDay: peopleDay, groupPack: groupPack, dayLanes: dayLanes, dayRange: dayRange, groupShop: groupShop, shopGuessCat: shopGuessCat, shopFind: shopFind, shopStarterItems: shopStarterItems, similarEvents: similarEvents, labelRoom: labelRoom, statusHeadline: statusHeadline, isNightTheme: isNightTheme, validApiUrl: validApiUrl, safeMailLink: safeMailLink
   };
 
   if (!window.HM_NO_BOOT) {
