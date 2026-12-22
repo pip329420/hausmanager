@@ -195,6 +195,7 @@
   eq('Einkauf: zu kaufen in Laufreihenfolge', gs.need.map(function (t) { return t.title; }), ['Bananen', 'Milch']);
   eq('Einkauf: Kategorien, unbekannt = Sonstiges', gs.cats.map(function (c) { return c.key; }), ['obst', 'milch', 'sonst']);
   eq('Einkauf: in der Kategorie alphabetisch', gs.cats[0].items.map(function (t) { return t.title; }), ['Äpfel', 'Bananen']);
+  eq('Einkauf: zu kaufen je Kategorie', gs.cats.map(function (c) { return c.key + ':' + c.need.map(function (t) { return t.title; }).join('+'); }), ['obst:Bananen', 'milch:Milch', 'sonst:']);
   eq('Einkauf: Suche nach Namensteil', H.groupShop(shop, ' MILCH ').cats[0].items.map(function (t) { return t.title; }), ['Hafermilch', 'Milch']);
   eq('Einkauf: gleicher Name, andere Schreibweise', H.shopFind(shop, '  milch ').id, 'a');
   eq('Einkauf: kein Treffer', H.shopFind(shop, 'Milchreis'), null);

@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.10.0';
+  var VERSION = '0.10.1';
   var REFRESH_MS = 5 * 60 * 1000;
   var LS_CONFIG = 'hm.config';
   var LS_SNAPSHOT = 'hm.snapshot';
@@ -244,6 +244,7 @@
     for (var k = 0; k < cats.length; k++) {
       if (!cats[k].items.length) continue;
       cats[k].items.sort(byName);
+      cats[k].need = cats[k].items.filter(function (t) { return !t.done; });
       out.push(cats[k]);
     }
     return { need: need, cats: out };
@@ -1524,10 +1525,10 @@
     return h;
   }
 
-  function shopTile(t, withCatIcon) {
+  function shopTile(t, withCheck) {
     var on = !t.done;
     var edit = state.shopEdit;
-    var ic = edit ? icon('pencil') : withCatIcon ? icon(SHOP_CATS[shopCatIndex(t.cat)][2]) : on ? icon('check') : '';
+    var ic = edit ? icon('pencil') : withCheck && on ? icon('check') : '';
     return '<button class="tile' + (on ? ' on' : '') + (edit ? ' editing' : '') + '" data-act="' + (edit ? 'shop-edit' : 'shop-toggle') + '" data-id="' + esc(t.id) + '"' +
       (edit ? '' : ' aria-pressed="' + on + '"') + '>' + ic + '<span>' + esc(t.title) + '</span></button>';
   }
@@ -1554,8 +1555,14 @@
       return h;
     }
     if (g.need.length) {
-      h += '<section class="shop-need"><h2 class="shop-h">Zu kaufen</h2><div class="tiles">';
-      for (var i = 0; i < g.need.length; i++) h += shopTile(g.need[i], true);
+      h += '<section class="shop-need"><h2 class="shop-h">Zu kaufen</h2><div class="need-groups">';
+      for (var i = 0; i < g.cats.length; i++) {
+        var ng = g.cats[i];
+        if (!ng.need.length) continue;
+        h += '<div class="need-group"><h3 class="need-h">' + icon(ng.icon) + esc(ng.label) + '</h3><div class="tiles">';
+        for (var y = 0; y < ng.need.length; y++) h += shopTile(ng.need[y]);
+        h += '</div></div>';
+      }
       h += '</div></section>';
     } else if (!shopNorm(q)) {
       h += '<p class="shop-none">Nichts auf der Liste. Unten antippen, was fehlt.</p>';
@@ -1565,7 +1572,7 @@
       for (var k = 0; k < g.cats.length; k++) {
         var cg = g.cats[k];
         h += '<section class="card cream shop-cat">' + cardHead(cg.icon, cg.label) + '<div class="tiles">';
-        for (var x = 0; x < cg.items.length; x++) h += shopTile(cg.items[x], false);
+        for (var x = 0; x < cg.items.length; x++) h += shopTile(cg.items[x], true);
         h += '</div></section>';
       }
       h += '</div>';
