@@ -6,11 +6,12 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.10.1';
+  var VERSION = '0.11.0';
   var REFRESH_MS = 5 * 60 * 1000;
   var LS_CONFIG = 'hm.config';
   var LS_SNAPSHOT = 'hm.snapshot';
   var LS_LIST = 'hm.list'; // zuletzt geöffnete Liste: 'shop' oder 'pack'
+  var LS_QUEUE = 'hm.queue'; // Haken, die noch nicht beim Server sind: [{id, done}]
   var LS_THEME = 'hm.theme'; // nur noch zum Aufräumen: die Design-Wahl ist seit 0.8 entfallen (Pflaume Nacht schaltet automatisch)
   var DEV_KEY = 'entwicklung-schluessel-0123456789abcdef'; // nur für den lokalen Mock-Server
   // Nur echte Apps-Script-Web-Apps: So kann der Schlüssel nie an eine fremde Adresse gehen.
@@ -726,10 +727,37 @@
     xhr.send(JSON.stringify(body));
   }
 
+  /** Haken vormerken: je Eintrag zählt nur der letzte Stand. Gibt eine neue Liste zurück. */
+  function queuePut(queue, id, done) {
+    var out = [];
+    for (var i = 0; i < queue.length; i++) if (queue[i].id !== id) out.push(queue[i]);
+    out.push({ id: id, done: !!done });
+    return out;
+  }
+
+  function inQueue(queue, id) {
+    for (var i = 0; i < queue.length; i++) if (queue[i].id === id) return true;
+    return false;
+  }
+
+  /** Vorgemerkte Haken auf eine (frisch geladene) Liste anwenden. */
+  function applyQueue(todos, queue) {
+    for (var i = 0; i < queue.length; i++) {
+      for (var j = 0; j < todos.length; j++) {
+        if (todos[j].id !== queue[i].id || !!todos[j].done === queue[i].done) continue;
+        todos[j].done = queue[i].done;
+        todos[j].doneAt = queue[i].done ? Date.now() : 0;
+      }
+    }
+    return todos;
+  }
+
   // ---------------------------------------------------------------- Zustand
 
   var state = {
     snap: lsGet(LS_SNAPSHOT),
+    queue: lsGet(LS_QUEUE) || [],
+    queueStuck: false, // letzter Sendeversuch gescheitert (kein Empfang)
     view: 'home',
     who: '',
     inboxFilter: '',
@@ -1127,17 +1155,18 @@
       var d = parseKey(key);
       var list = eventsOn(state.snap.events, key);
       h += '<div class="card cream day-card" data-act="view" data-view="calendar">';
-      h += '<div class="day-head"><span class="day-name">' + (i === 1 ? 'Morgen' : DAY_NAMES[d.getDay()]) + '</span><span class="day-date">' + esc(shortDate(key)) + '</span></div>';
+      h += '<div class="day-head"><span class="day-name">' + (i === 1 ? 'Morgen' : DAY_NAMES[d.getDay()]) + '</span><span class="day-date">' + d.getDate() + '.<span class="day-month"> ' + esc(shortDate(key).replace(/^\d+\.\s*/, '')) + '</span></span></div>';
       if (!list.length) {
         h += '<div class="day-free">frei</div>';
       } else {
-        h += '<ul class="day-list">';
-        for (var j = 0; j < list.length && j < 2; j++) {
+        h += '<ul class="day-list' + (list.length < 4 ? ' roomy' : '') + '">'; // bis drei Termine: Titel dürfen umbrechen
+        var show = list.length > 5 ? 4 : list.length; // fünf Zeilen passen in die Karte
+        for (var j = 0; j < show; j++) {
           var e = list[j];
-          h += '<li' + (e.kind === 'holiday' ? ' class="holiday"' : '') + '><span class="dl-time">' + (e.allDay ? '' : esc(hhmm(e.start))) + '</span><span class="dl-title">' + personDots(e, ms) + esc(e.title) + '</span></li>';
+          h += '<li' + (e.kind === 'holiday' ? ' class="holiday"' : '') + '>' + (e.allDay ? '' : '<span class="dl-time">' + esc(hhmm(e.start)) + '</span>') + '<span class="dl-title">' + personDots(e, ms) + esc(e.title) + '</span></li>';
         }
         h += '</ul>';
-        if (list.length > 2) h += '<div class="day-more">+ ' + (list.length - 2) + ' weitere</div>';
+        if (list.length > show) h += '<div class="day-more">+ ' + (list.length - show) + ' weitere</div>';
       }
       h += '</div>';
     }
@@ -1268,7 +1297,7 @@
   function eventFormHtml(today, f) {
     var m = members();
     var h = '<form class="add-form" data-form="event" autocomplete="off">';
-    h += '<div class="from-inbox">' + icon('calendar') + 'Wird im Google Kalender angelegt; die Nachricht gilt danach als erledigt</div>';
+    if (f.inboxId) h += '<div class="from-inbox">' + icon('calendar') + 'Wird im Google Kalender angelegt; die Nachricht gilt danach als erledigt</div>';
     h += '<input class="text-input" data-field="title" maxlength="200" placeholder="Titel des Termins" value="' + esc(f.title) + '">';
     h += '<div id="similar-box">' + similarHtml(today, f) + '</div>';
     h += '<div class="form-label">Für wen</div><div class="pill-row">';
@@ -1312,7 +1341,7 @@
       var e = list[i];
       h += '<div>' + esc(e.title) + ' · ' + esc(relDay(e.startDate, today)) + (e.allDay ? '' : ', ' + esc(hhmm(e.start))) + '</div>';
     }
-    return h + '<div class="similar-hint">Dann einfach schließen und die Nachricht als erledigt markieren.</div></div></div>';
+    return h + (f.inboxId ? '<div class="similar-hint">Dann einfach schließen und die Nachricht als erledigt markieren.</div>' : '') + '</div></div>';
   }
   function refreshSimilar() {
     var box = document.getElementById('similar-box');
@@ -1517,6 +1546,7 @@
     }
     h += '</section>';
     if (state.snap && !shopSupported()) h += '<div class="card cream outdated">' + icon('cloudOff') + '<div><b>Einkaufsliste noch nicht nutzbar</b><br>' + esc(outdatedText()) + '</div></div>';
+    h += queueNote();
     h += '<form class="shop-search' + (state.shopQuery ? ' has-q' : '') + '" data-form="shop" autocomplete="off">' + icon('plus') +
       '<input class="text-input" data-field="shopq" maxlength="80" enterkeyhint="done" aria-label="Artikel suchen oder neu eintragen" placeholder="Suchen oder neu eintragen" value="' + esc(state.shopQuery) + '">' +
       '<button type="button" class="shop-clear" data-act="shop-clear" aria-label="Suche leeren">' + icon('close') + '</button></form>';
@@ -1588,12 +1618,22 @@
     if (form) form.className = 'shop-search' + (state.shopQuery ? ' has-q' : '');
   }
 
+  var lastBought = { id: '', at: 0 };
+
   function shopToggle(id) {
     if (String(id).indexOf('tmp-') === 0) { toast('Wird noch gespeichert …'); return; }
+    var f = findTodo(id);
+    if (!f) return;
+    var buying = !f.todo.done;
+    // Nach dem Abhaken rückt der nächste Artikel nach: ein Doppeltipp soll ihn nicht mit abhaken.
+    if (buying && id !== lastBought.id && Date.now() - lastBought.at < 350) return;
+    if (buying) lastBought = { id: id, at: Date.now() };
+    var title = f.todo.title;
     var hadQuery = !!state.shopQuery;
     state.shopQuery = ''; state.shopCat = '';
     blurActive();
     toggleTodo(id);
+    if (buying) toast('„' + title + '“ abgehakt', function () { setDone([id], false); });
     if (hadQuery) window.scrollTo(0, 0);
   }
 
@@ -1618,11 +1658,29 @@
     var n = shopOpen();
     if (!n || !window.confirm(plural(n, 'Artikel', 'Artikel') + ' als eingekauft abhaken? Sie bleiben unten zum erneuten Antippen.')) return;
     var todos = state.snap.todos;
-    var now = Date.now();
-    for (var i = 0; i < todos.length; i++) if (todos[i].list === 'shop' && !todos[i].done) { todos[i].done = true; todos[i].doneAt = now; }
+    var ids = [];
+    for (var i = 0; i < todos.length; i++) if (todos[i].list === 'shop' && !todos[i].done && todos[i].id.indexOf('tmp-') !== 0) ids.push(todos[i].id);
+    var undo = function () { setDone(ids, false); };
+    if (queueBusy || state.queue.length) { setDone(ids, true); toast('Einkauf erledigt', undo); return; }
+    var ticks = [];
+    for (var k = 0; k < ids.length; k++) ticks.push({ id: ids[k], done: true });
+    applyQueue(todos, ticks);
     saveSnap();
+    toast('Einkauf erledigt', undo);
+    queueBusy = true; // Rückgängig und weitere Haken erst nach der Sammelaktion senden
     api('list_bulk', { list: 'shop', op: 'check' }, function (err) {
-      if (err) { toast(errorText(err)); load(false); } else toast('Einkauf erledigt');
+      queueBusy = false;
+      if (!state.snap) return;
+      if (err) {
+        // Einzeln nachtragen, außer der Artikel wurde inzwischen wieder geändert.
+        var open = [];
+        for (var j = 0; j < ids.length; j++) if (!inQueue(state.queue, ids[j])) open.push(ids[j]);
+        state.queueStuck = true;
+        setDone(open, true);
+        return;
+      }
+      for (var m = 0; m < ids.length; m++) sentTicks.push({ id: ids[m], done: true, at: Date.now() });
+      flushQueue();
     });
   }
 
@@ -1695,6 +1753,7 @@
     h += '</nav>';
     var pack = state.view === 'pack';
     if (state.view === 'shop') h += '<button class="fab glass" data-act="shop-focus" aria-label="Artikel eintragen">' + icon('plus') + '</button>';
+    else if (state.view === 'calendar') h += '<button class="fab glass" data-act="new-event" aria-label="Termin hinzufügen">' + icon('plus') + '</button>';
     else h += '<button class="fab glass" data-act="modal" data-modal="' + (pack ? 'add-pack' : 'add') + '" aria-label="' + (pack ? 'Auf die Packliste' : 'To-do hinzufügen') + '">' + icon('plus') + '</button>';
     return h;
   }
@@ -1708,11 +1767,18 @@
     return (k === addDaysKey(today, -1) ? 'gestern' : shortDate(k)) + ' ' + hhmm(ms);
   }
 
+  /** Hinweis, solange Haken ohne Empfang auf dem Gerät warten. */
+  function queueNote() {
+    if (!state.queueStuck || !state.queue.length) return '';
+    return '<p class="queue-note" role="status">' + icon('cloudOff') + '<span>Keine Verbindung. ' + plural(state.queue.length, 'Änderung wird', 'Änderungen werden') + ' automatisch nachgetragen.</span></p>';
+  }
+
   function footerStatus() {
     var s = state.snap;
     // Alter Stand (WLAN weg, Server-Fehler) soll auffallen – sonst sieht die Tafel morgens aus wie frisch.
     var stale = !!(s && !state.loading && (state.error || Date.now() - s.generated > STALE_MS));
-    var h = '<div class="stand' + (stale ? ' stale' : '') + '" data-act="refresh" role="button" tabindex="0">';
+    var h = state.view === 'shop' ? '' : queueNote();
+    h += '<div class="stand' + (stale ? ' stale' : '') + '" data-act="refresh" role="button" tabindex="0">';
     if (state.loading) h += icon('refresh', 'spin') + 'Lädt …';
     else if (state.error) h += icon('cloudOff') + esc(errorText(state.error)) + (s ? ' · Stand ' + standLabel(s.generated) : '');
     else if (stale) h += icon('cloudOff') + 'Nicht aktuell · Stand ' + standLabel(s.generated) + ' · Tippen zum Aktualisieren';
@@ -1791,7 +1857,7 @@
     var title = '', body = '';
     if (state.modal === 'add') { title = 'Neues To-do'; body = addFormHtml(today, true, state.form); }
     if (state.modal === 'add-pack') { title = 'Auf die Packliste'; body = addFormHtml(today, true, state.packForm); }
-    if (state.modal === 'add-event' && state.eventForm) { title = 'Als Termin eintragen'; body = eventFormHtml(today, state.eventForm); }
+    if (state.modal === 'add-event' && state.eventForm) { title = state.eventForm.inboxId ? 'Als Termin eintragen' : 'Neuer Termin'; body = eventFormHtml(today, state.eventForm); }
     if (state.modal === 'edit' && state.editForm) { title = state.editForm.list === 'pack' ? 'Packliste bearbeiten' : 'To-do bearbeiten'; body = addFormHtml(today, true, state.editForm); }
     if (state.modal === 'shop-edit' && state.shopForm) { title = 'Artikel bearbeiten'; body = shopEditHtml(state.shopForm); }
     if (state.modal === 'settings') {
@@ -1825,12 +1891,15 @@
   }
 
   var toastTimer = null;
-  function toast(msg) {
+  /** undo (optional): zeigt "Rückgängig" und bleibt dafür länger stehen. */
+  function toast(msg, undo) {
     var el = document.getElementById('toast');
-    el.innerHTML = esc(msg);
-    el.className = 'toast show';
+    el.innerHTML = '<span>' + esc(msg) + '</span>' + (undo ? '<button type="button">Rückgängig</button>' : '');
+    el.className = 'toast show' + (undo ? ' has-undo' : '');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { el.className = 'toast'; }, 3500);
+    var hide = function () { el.className = 'toast' + (undo ? ' has-undo' : ''); };
+    toastTimer = setTimeout(hide, undo ? 6000 : 3500);
+    if (undo) el.querySelector('button').onclick = function () { clearTimeout(toastTimer); this.onclick = null; hide(); undo(); };
   }
 
   // ---------------------------------------------------------------- Daten
@@ -1839,6 +1908,7 @@
     if (!getConfig() || state.loading) return;
     state.loading = true;
     if (manual) render();
+    var started = Date.now();
     api('dashboard', {}, function (err, data) {
       state.loading = false;
       if (err) {
@@ -1849,7 +1919,14 @@
       } else {
         state.error = null;
         state.snap = data;
+        // Haken, die der Server beim Zusammenstellen noch nicht kannte, nicht zurückspringen lassen.
+        var fresh = [];
+        for (var i = 0; i < sentTicks.length; i++) if (sentTicks[i].at >= started) fresh.push(sentTicks[i]);
+        sentTicks = fresh;
+        applyQueue(data.todos, fresh);
+        applyQueue(data.todos, state.queue);
         lsSet(LS_SNAPSHOT, data);
+        flushQueue();
       }
       render();
     });
@@ -1863,6 +1940,7 @@
   function logout() {
     if (!window.confirm('Zugangsdaten und gespeicherte Daten auf diesem Gerät löschen?')) return;
     forgetSnapshot();
+    state.queue = []; state.queueStuck = false; lsSet(LS_QUEUE, state.queue);
     try { window.localStorage.removeItem(LS_CONFIG); } catch (e) { /* egal */ }
     state.error = null;
     state.modal = null;
@@ -1881,16 +1959,56 @@
   function toggleTodo(id) {
     var f = findTodo(id);
     if (!f) return;
-    var before = f.todo.done;
-    f.todo.done = !before;
-    f.todo.doneAt = f.todo.done ? Date.now() : 0;
+    if (String(id).indexOf('tmp-') === 0) { toast('Wird noch gespeichert …'); return; }
+    setDone([id], !f.todo.done);
+  }
+
+  /**
+   * Haken setzen oder entfernen. Gilt sofort auf dem Gerät und wartet in state.queue
+   * (auch nach einem Neustart), bis der Server ihn bestätigt hat.
+   */
+  function setDone(ids, done) {
+    for (var i = 0; i < ids.length; i++) state.queue = queuePut(state.queue, ids[i], done);
+    lsSet(LS_QUEUE, state.queue);
+    applyQueue(state.snap.todos, state.queue);
     saveSnap();
-    api('todo_update', { id: id, done: f.todo.done }, function (err, t) {
-      var cur = findTodo(id);
-      if (err) {
-        if (cur) { cur.todo.done = before; saveSnap(); }
-        toast(errorText(err));
-      } else if (cur) { state.snap.todos[cur.index] = t; saveSnap(); }
+    flushQueue();
+  }
+
+  var FINAL_ERRORS = { not_found: true, bad_request: true, title_missing: true }; // erneutes Senden hilft nicht
+  var RETRY_MS = 20000;
+  var sentTicks = []; // kürzlich bestätigte Haken [{id, done, at}]
+  var queueBusy = false; // es läuft höchstens eine Übertragung, damit die Reihenfolge stimmt
+  var retryTimer = null;
+
+  function flushQueue() {
+    if (queueBusy || !state.queue.length || !getConfig()) return;
+    clearTimeout(retryTimer);
+    var item = state.queue[0];
+    queueBusy = true;
+    api('todo_update', { id: item.id, done: item.done }, function (err, t) {
+      queueBusy = false;
+      if (err && !FINAL_ERRORS[err]) {
+        retryTimer = setTimeout(flushQueue, RETRY_MS);
+        if (!state.queueStuck && state.queue.length) { state.queueStuck = true; render(); }
+        return;
+      }
+      var rest = [];
+      // Wurde der Haken inzwischen erneut geändert, steht ein neues Objekt in der Liste und bleibt.
+      for (var i = 0; i < state.queue.length; i++) if (state.queue[i] !== item) rest.push(state.queue[i]);
+      state.queue = rest;
+      state.queueStuck = false;
+      lsSet(LS_QUEUE, rest);
+      if (!state.snap) return;
+      if (err) { load(false); }
+      else {
+        sentTicks.push({ id: item.id, done: item.done, at: Date.now() });
+        var cur = findTodo(item.id);
+        if (cur && t) state.snap.todos[cur.index] = t;
+        applyQueue(state.snap.todos, rest);
+        saveSnap();
+      }
+      flushQueue();
     });
   }
 
@@ -2076,6 +2194,13 @@
     renderModal();
   }
 
+  function newEvent() {
+    if (!eventSupported()) { toast('Erst nach dem Update des Server-Skripts (Sources.gs, Api.gs, appsscript.json)'); return; }
+    state.eventForm = { title: '', who: '', due: todayKey(), time: '', minutes: 60, note: '', inboxId: '' };
+    state.modal = 'add-event';
+    renderModal();
+  }
+
   function addEvent() {
     var f = state.eventForm;
     if (!f) return;
@@ -2193,6 +2318,7 @@
     else if (act === 'close-modal') closeModal();
     else if (act === 'inbox-todo') inboxToTodo(id);
     else if (act === 'inbox-event') inboxToEvent(id);
+    else if (act === 'new-event') newEvent();
     else if (act === 'inbox-done') inboxDone([id]);
     else if (act === 'inbox-filter') { state.inboxFilter = t.getAttribute('data-val'); render(); }
     else if (act === 'inbox-all') {
@@ -2350,8 +2476,11 @@
     app.addEventListener('blur', onFocusOut, true);
     document.addEventListener('visibilitychange', function () { if (!document.hidden) load(false); }, false);
 
+    window.addEventListener('online', function () { flushQueue(); load(false); }, false);
+
     render();
     load(false);
+    flushQueue();
     setInterval(tick, 10000);
     setInterval(function () { load(false); }, REFRESH_MS);
     tick();
@@ -2364,7 +2493,7 @@
     weatherInfo: weatherInfo, esc: esc, VERSION: VERSION,
     findDate: findDate, findTime: findTime, eventTitleFor: eventTitleFor, analyzeInbox: analyzeInbox, todoTitleFor: todoTitleFor, relTime: relTime,
     buildMatchers: buildMatchers, eventPeople: eventPeople, stripNames: stripNames, statusFor: statusFor,
-    dutyFor: dutyFor, peopleDay: peopleDay, groupPack: groupPack, dayLanes: dayLanes, dayRange: dayRange, groupShop: groupShop, shopGuessCat: shopGuessCat, shopFind: shopFind, shopStarterItems: shopStarterItems, similarEvents: similarEvents, labelRoom: labelRoom, statusHeadline: statusHeadline, isNightTheme: isNightTheme, validApiUrl: validApiUrl, safeMailLink: safeMailLink
+    dutyFor: dutyFor, peopleDay: peopleDay, groupPack: groupPack, dayLanes: dayLanes, dayRange: dayRange, groupShop: groupShop, queuePut: queuePut, applyQueue: applyQueue, shopGuessCat: shopGuessCat, shopFind: shopFind, shopStarterItems: shopStarterItems, similarEvents: similarEvents, labelRoom: labelRoom, statusHeadline: statusHeadline, isNightTheme: isNightTheme, validApiUrl: validApiUrl, safeMailLink: safeMailLink
   };
 
   if (!window.HM_NO_BOOT) {

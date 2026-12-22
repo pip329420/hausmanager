@@ -205,6 +205,13 @@
   var starter = H.shopStarterItems();
   eq('Einkauf: Standardartikel ohne Doppelte', starter.length, starter.filter(function (x, i) { return starter.map(function (y) { return y.title; }).indexOf(x.title) === i; }).length);
 
+  // Haken ohne Empfang
+  var q1 = H.queuePut(H.queuePut(H.queuePut([], 'a', true), 'b', true), 'a', false);
+  eq('Warteschlange: je Eintrag nur der letzte Stand', q1, [{ id: 'b', done: true }, { id: 'a', done: false }]);
+  eq('Warteschlange: vorgemerkte Haken gewinnen gegen den Serverstand',
+    H.applyQueue([{ id: 'a', done: true }, { id: 'b', done: false }, { id: 'c', done: false }], q1).map(function (t) { return t.id + t.done; }), ['afalse', 'btrue', 'cfalse']);
+  eq('Warteschlange: gelöschter Eintrag stört nicht', H.applyQueue([{ id: 'c', done: false }], q1).length, 1);
+
   // Dubletten-Warnung bei "Als Termin"
   function sev(title, day, h, allDay) {
     var d = '2026-12-' + day;
